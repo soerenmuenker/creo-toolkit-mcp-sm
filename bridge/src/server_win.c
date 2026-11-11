@@ -21,6 +21,7 @@ typedef struct {
     const char *req;
     char *resp;
     size_t resp_cap;
+    HANDLE done;          /* signalled by the main thread when the reply is ready */
 } bridge_call;
 
 #define BRIDGE_WND_CLASS "CreoBridgeMsgWindow"
@@ -74,11 +75,29 @@ double bridge_now_ms(void)
 /* Main-thread side: hidden message window                                   */
 /* ------------------------------------------------------------------------ */
 
+/*
+ * Requests arrive as POSTED messages (PostMessage, not SendMessage): a posted
+ * message is only dispatched when Creo's own message loop fetches it, i.e.
+ * between Creo operations. A cross-thread SendMessage can be delivered while the
+ * main thread waits inside Creo's own processing, which ran Toolkit calls
+ * re-entrantly in the middle of a feature regeneration and deadlocked Creo.
+ * If Creo ever pumps messages from inside our own handler (nested loop), the
+ * request is re-posted instead of running nested.
+ */
+static volatile int g_in_handler;
+
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (msg == WM_BRIDGE_REQUEST) {
         bridge_call *c = (bridge_call *)lp;
+        if (g_in_handler) {
+            PostMessageA(h, WM_BRIDGE_REQUEST, wp, lp);   /* try again later */
+            return 0;
+        }
+        g_in_handler = 1;
         g_handler(c->req, c->resp, c->resp_cap);
+        g_in_handler = 0;
+        SetEvent(c->done);
         return 1;
     }
     return DefWindowProcA(h, msg, wp, lp);
@@ -98,6 +117,8 @@ static int send_all(SOCKET s, const char *buf, int len)
     return 0;
 }
 
+static HANDLE done;     /* worker-owned completion event */
+
 static void serve_client(SOCKET c, char *req, char *resp)
 {
     int used = 0;
@@ -116,7 +137,16 @@ static void serve_client(SOCKET c, char *req, char *resp)
 
             resp[0] = 0;
             call.req = req; call.resp = resp; call.resp_cap = RESP_MAX - 2;
-            if (!SendMessageA(g_hwnd, WM_BRIDGE_REQUEST, 0, (LPARAM)&call) || !resp[0])
+            call.done = done;
+            ResetEvent(done);
+            if (PostMessageA(g_hwnd, WM_BRIDGE_REQUEST, 0, (LPARAM)&call)) {
+                /* Wait for the main thread. On shutdown, bridge_server_stop runs ON the
+                 * main thread and destroys the window, so the posted message is
+                 * discarded and can't touch this stack frame after we return. */
+                while (WaitForSingleObject(done, 250) == WAIT_TIMEOUT)
+                    if (g_stop) return;
+            }
+            if (!resp[0])
                 strcpy(resp, "{\"ok\":false,\"error\":\"request not handled by Creo main thread\"}");
             strcat(resp, "\n");
             if (send_all(c, resp, (int)strlen(resp)) != 0) return;
@@ -138,6 +168,7 @@ static DWORD WINAPI server_thread(LPVOID arg)
     char *req = (char *)malloc(REQ_MAX);
     char *resp = (char *)malloc(RESP_MAX);
     (void)arg;
+    done = CreateEventA(NULL, TRUE, FALSE, NULL);    /* manual reset */
     while (!g_stop) {
         SOCKET c = accept(g_listen, NULL, NULL);
         if (c == INVALID_SOCKET) break;
@@ -148,6 +179,7 @@ static DWORD WINAPI server_thread(LPVOID arg)
     }
     free(req);
     free(resp);
+    CloseHandle(done);
     return 0;
 }
 

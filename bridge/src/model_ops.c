@@ -1,7 +1,8 @@
 /*
  * model_ops: Creo modeling operations used by creo-bridge.
- * Feature creation follows PTC's pt_userguide/ptu_featcreat samples, but
- * takes references by datum name instead of interactive ProSelect picks.
+ * Element trees follow PTC's pt_userguide/ptu_featcreat samples
+ * (UgSktExtrusion*.c, UgSktRevolve*.c, TestDtmPln.c), but take references
+ * by datum name instead of interactive ProSelect picks.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,18 +20,29 @@
 #include "ProFeatForm.h"
 #include "ProFeatType.h"
 #include "ProExtrude.h"
+#include "ProRevolve.h"
+#include "ProDtmPln.h"
 #include "ProStdSection.h"
 #include "ProSection.h"
+#include "ProGeomitem.h"
+#include "ProGeomitemdata.h"
 #include "ProWindows.h"
 #include "ProUtil.h"
 #include "ProArray.h"
 
 #include "model_ops.h"
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
 char mo_last_error[512] = "";
 
 #define FAIL(err, ...) \
     do { snprintf(mo_last_error, sizeof mo_last_error, __VA_ARGS__); return (err); } while (0)
+
+static const char *DEFAULT_PLANES[3] = { "RIGHT", "TOP", "FRONT" };
+#define PLANE_TOL 1e-4      /* mm, for "point lies on plane" checks */
 
 const char *mo_err_name(ProError e)
 {
@@ -54,6 +66,14 @@ const char *mo_err_name(ProError e)
     default:                     return "PRO_TK_OTHER";
     }
 }
+
+/* ------------------------------------------------------------------------ */
+/* Vector helpers                                                           */
+/* ------------------------------------------------------------------------ */
+
+static double dot3(const double a[3], const double b[3]) { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; }
+static void sub3(const double a[3], const double b[3], double o[3]) { o[0]=a[0]-b[0]; o[1]=a[1]-b[1]; o[2]=a[2]-b[2]; }
+static void unit3(double v[3]) { double n = sqrt(dot3(v, v)); if (n > 0) { v[0]/=n; v[1]/=n; v[2]/=n; } }
 
 /* ------------------------------------------------------------------------ */
 /* Element tree helpers                                                     */
@@ -104,36 +124,187 @@ static ProError elem_get(ProElement tree, ProElemId id1, ProElemId id2, ProEleme
     return err;
 }
 
+/* Never let Creo open its interactive feature UI from the bridge: with
+ * PRO_FEAT_CR_DEFINE_MISS_ELEMS an invalid tree opens the dashboard and the
+ * bridge call blocks until a user cancels it. NO_OPTS returns an error instead. */
+#define CREATE_OPT PRO_FEAT_CR_NO_OPTS
+
+/* Appends Creo's per-element errors (element id + error code) to mo_last_error. */
+static void note_errorlist(const char *what, const ProErrorlist *el)
+{
+    size_t n;
+    int i;
+    snprintf(mo_last_error, sizeof mo_last_error, "%s", what);
+    if (!el || el->error_number <= 0 || !el->error_list) return;
+    n = strlen(mo_last_error);
+    n += snprintf(mo_last_error + n, sizeof mo_last_error - n, "; element errors:");
+    for (i = 0; i < el->error_number && n < sizeof mo_last_error - 40; i++)
+        n += snprintf(mo_last_error + n, sizeof mo_last_error - n, " [elem %d: %s]",
+                      el->error_list[i].err_item_id, mo_err_name(el->error_list[i].error));
+}
+
+static ProError model_selection(ProMdl part, ProSelection *sel)
+{
+    ProModelitem item;
+    ProMdlToModelitem(part, &item);
+    return ProSelectionAlloc(NULL, &item, sel);
+}
+
+static void rename_feature(ProMdl part, int feat_id, const char *name)
+{
+    ProFeature f; ProName w;
+    if (!name || !*name) return;
+    if (ProFeatureInit((ProSolid)part, feat_id, &f) != PRO_TK_NO_ERROR) return;
+    ProStringToWstring(w, (char *)name);
+    ProModelitemNameSet((ProModelitem *)&f, w);
+}
+
 /* ------------------------------------------------------------------------ */
-/* Datum plane lookup by name (FRONT / TOP / RIGHT from the template)       */
+/* Datum planes                                                             */
 /* ------------------------------------------------------------------------ */
 
 static ProError first_surface_cb(ProGeomitem *item, ProError status, ProAppData data)
 {
     *(ProGeomitem *)data = *item;
-    return PRO_TK_E_FOUND;   /* stop after first */
+    return PRO_TK_E_FOUND;
 }
 
-static ProError datum_plane_select(ProMdl model, const char *name, ProSelection *sel)
+static ProError feature_plane_item(ProMdl part, int feat_id, ProGeomitem *item)
 {
-    ProName wname; ProModelitem item; ProModelitem feat; ProError err;
-    ProStringToWstring(wname, (char *)name);
+    ProFeature f;
+    ProError err = ProFeatureInit((ProSolid)part, feat_id, &f);
+    if (err != PRO_TK_NO_ERROR) return err;
+    item->type = PRO_TYPE_UNUSED;
+    ProFeatureGeomitemVisit(&f, PRO_SURFACE, first_surface_cb, NULL, (ProAppData)item);
+    return item->type == PRO_TYPE_UNUSED ? PRO_TK_E_NOT_FOUND : PRO_TK_NO_ERROR;
+}
 
-    err = ProModelitemByNameInit(model, PRO_SURFACE, wname, &item);
-    if (err != PRO_TK_NO_ERROR) {
-        /* Fallback: find the datum feature, take its plane geometry. */
-        err = ProModelitemByNameInit(model, PRO_FEATURE, wname, &feat);
-        if (err != PRO_TK_NO_ERROR) FAIL(err, "datum plane %s not found", name);
-        item.type = PRO_TYPE_UNUSED;
-        ProFeatureGeomitemVisit((ProFeature *)&feat, PRO_SURFACE,
-                                first_surface_cb, NULL, (ProAppData)&item);
-        if (item.type == PRO_TYPE_UNUSED) FAIL(PRO_TK_E_NOT_FOUND, "datum %s has no plane", name);
+/* Datum plane geometry item by name (plane name or datum feature name). */
+static ProError plane_item(ProMdl part, const char *name, ProGeomitem *item)
+{
+    ProName w; ProModelitem feat; ProError err;
+    ProStringToWstring(w, (char *)name);
+    if (ProModelitemByNameInit(part, PRO_SURFACE, w, (ProModelitem *)item) == PRO_TK_NO_ERROR)
+        return PRO_TK_NO_ERROR;
+    err = ProModelitemByNameInit(part, PRO_FEATURE, w, &feat);
+    if (err != PRO_TK_NO_ERROR) FAIL(err, "datum plane '%s' not found", name);
+    err = feature_plane_item(part, feat.id, item);
+    if (err != PRO_TK_NO_ERROR) FAIL(err, "feature '%s' has no plane", name);
+    return PRO_TK_NO_ERROR;
+}
+
+static ProError item_plane_data(ProGeomitem *item, double origin[3], double normal[3])
+{
+    ProGeomitemdata *gd = NULL;
+    ProError err = ProGeomitemdataGet(item, &gd);
+    int i;
+    if (err != PRO_TK_NO_ERROR) return err;
+    if (gd->obj_type != PRO_SURFACE || gd->data.p_surface_data->type != PRO_SRF_PLANE) {
+        ProGeomitemdataFree(&gd);
+        return PRO_TK_INVALID_TYPE;
     }
-    return ProSelectionAlloc(NULL, &item, sel);
+    for (i = 0; i < 3; i++) {
+        origin[i] = gd->data.p_surface_data->srf_shape.plane.origin[i];
+        normal[i] = gd->data.p_surface_data->srf_shape.plane.e3[i];
+    }
+    unit3(normal);
+    ProGeomitemdataFree(&gd);
+    return PRO_TK_NO_ERROR;
+}
+
+ProError mo_plane_info(ProMdl part, const char *plane_name, double origin[3], double normal[3])
+{
+    ProGeomitem item; ProError err;
+    mo_last_error[0] = 0;
+    if ((err = plane_item(part, plane_name, &item)) != PRO_TK_NO_ERROR) return err;
+    if ((err = item_plane_data(&item, origin, normal)) != PRO_TK_NO_ERROR)
+        FAIL(err, "'%s' is not a plane", plane_name);
+    return PRO_TK_NO_ERROR;
+}
+
+static ProError plane_selection(ProMdl part, const char *name, ProSelection *sel,
+                                double origin[3], double normal[3])
+{
+    ProGeomitem item; ProError err;
+    if ((err = plane_item(part, name, &item)) != PRO_TK_NO_ERROR) return err;
+    if ((err = item_plane_data(&item, origin, normal)) != PRO_TK_NO_ERROR)
+        FAIL(err, "'%s' is not a plane", name);
+    return ProSelectionAlloc(NULL, (ProModelitem *)&item, sel);
+}
+
+static ProError create_offset_plane(ProMdl part, ProSelection ref, double offset, int *feat_id)
+{
+    ProElement tree = NULL, constrs, constr;
+    ProSelection msel = NULL;
+    ProFeatureCreateOptions *opts = NULL;
+    ProErrorlist errors;
+    ProFeature feat;
+    ProError err;
+
+    ProElementAlloc(PRO_E_FEATURE_TREE, &tree);
+    add_int(tree, PRO_E_FEATURE_TYPE, PRO_FEAT_DATUM);
+    add_compound(tree, PRO_E_DTMPLN_CONSTRAINTS, &constrs);
+    add_compound(constrs, PRO_E_DTMPLN_CONSTRAINT, &constr);
+    add_int(constr, PRO_E_DTMPLN_CONSTR_TYPE, PRO_DTMPLN_OFFS);
+    add_ref(constr, PRO_E_DTMPLN_CONSTR_REF, ref);
+    add_double(constr, PRO_E_DTMPLN_CONSTR_REF_OFFSET, offset);
+
+    model_selection(part, &msel);
+    ProArrayAlloc(1, sizeof(ProFeatureCreateOptions), 1, (ProArray *)&opts);
+    opts[0] = CREATE_OPT;
+    memset(&errors, 0, sizeof errors);
+    err = ProFeatureWithoptionsCreate(msel, tree, opts, PRO_REGEN_NO_FLAGS, &feat, &errors);
+    if (err == PRO_TK_NO_ERROR) *feat_id = feat.id;
+    else note_errorlist("create offset datum plane", &errors);
+
+    ProArrayFree((ProArray *)&opts);
+    ProSelectionFree(&msel);
+    ProElementFree(&tree);
+    return err;
+}
+
+ProError mo_datum_offset_plane(ProMdl part, const char *ref_plane, double distance,
+                               const char *name, int *feat_id,
+                               double origin[3], double normal[3])
+{
+    ProSelection ref = NULL;
+    ProGeomitem item;
+    double ro[3], rn[3], d[3], signed_dist;
+    ProError err;
+    int attempt;
+
+    mo_last_error[0] = 0;
+    if ((err = plane_selection(part, ref_plane, &ref, ro, rn)) != PRO_TK_NO_ERROR) return err;
+
+    /* Creo's offset sign convention is checked against the created geometry:
+     * if the plane lands on the wrong side, delete it and flip the sign once. */
+    for (attempt = 0; attempt < 2; attempt++) {
+        double offset = attempt == 0 ? distance : -distance;
+        if ((err = create_offset_plane(part, ref, offset, feat_id)) != PRO_TK_NO_ERROR) break;
+        if ((err = feature_plane_item(part, *feat_id, &item)) != PRO_TK_NO_ERROR ||
+            (err = item_plane_data(&item, origin, normal)) != PRO_TK_NO_ERROR) {
+            snprintf(mo_last_error, sizeof mo_last_error, "read back datum plane");
+            break;
+        }
+        sub3(origin, ro, d);
+        signed_dist = dot3(d, rn);
+        if (fabs(signed_dist - distance) <= PLANE_TOL) break;
+        mo_feature_delete(part, *feat_id);
+        err = PRO_TK_GENERAL_ERROR;
+        snprintf(mo_last_error, sizeof mo_last_error,
+                 "datum plane landed at %.6f instead of %.6f from %s", signed_dist, distance, ref_plane);
+    }
+    ProSelectionFree(&ref);
+    if (err == PRO_TK_NO_ERROR) {
+        /* Report the normal with the same orientation as the reference plane */
+        if (dot3(normal, rn) < 0) { normal[0] = -normal[0]; normal[1] = -normal[1]; normal[2] = -normal[2]; }
+        rename_feature(part, *feat_id, name);
+    }
+    return err;
 }
 
 /* ------------------------------------------------------------------------ */
-/* Part creation                                                            */
+/* Parts                                                                    */
 /* ------------------------------------------------------------------------ */
 
 static int model_exists(const char *name)
@@ -143,10 +314,37 @@ static int model_exists(const char *name)
     return ProMdlnameInit(w, PRO_MDLFILE_PART, &m) == PRO_TK_NO_ERROR;
 }
 
+ProError mo_find_part(const char *name, ProMdl *part)
+{
+    ProMdlName w; ProError err;
+    mo_last_error[0] = 0;
+    if (!name || !*name) {
+        err = ProMdlCurrentGet(part);
+        if (err != PRO_TK_NO_ERROR) FAIL(err, "no current model");
+        return err;
+    }
+    ProStringToWstring(w, (char *)name);
+    err = ProMdlnameInit(w, PRO_MDLFILE_PART, part);
+    if (err != PRO_TK_NO_ERROR) FAIL(err, "part '%s' not in session", name);
+    return err;
+}
+
+ProError mo_close_part(ProMdl part)
+{
+    int win_id;
+    ProError err;
+    mo_last_error[0] = 0;
+    if (ProMdlWindowGet(part, &win_id) == PRO_TK_NO_ERROR) ProWindowDelete(win_id);
+    err = ProMdlErase(part);
+    if (err != PRO_TK_NO_ERROR) FAIL(err, "erase model");
+    return PRO_TK_NO_ERROR;
+}
+
 ProError mo_create_part(const char *name_hint, const char *template_path,
                         ProMdl *part, char *actual_name)
 {
     char tpath[1024], name[80];
+    const char *hint = (name_hint && *name_hint) ? name_hint : "BRIDGE_PART";
     ProPath wtemplate;
     ProMdlName wname;
     ProMdl tmpl;
@@ -154,7 +352,6 @@ ProError mo_create_part(const char *name_hint, const char *template_path,
     int win_id, n;
 
     mo_last_error[0] = 0;
-
     if (template_path && *template_path) {
         snprintf(tpath, sizeof tpath, "%s", template_path);
     } else {
@@ -164,10 +361,9 @@ ProError mo_create_part(const char *name_hint, const char *template_path,
         snprintf(tpath, sizeof tpath, "%s\\templates\\mmns_part_solid_abs.prt", dir);
     }
 
-    /* Unique model name: NAME, NAME_2, NAME_3, ... (Creo names are max 31 chars here) */
-    snprintf(name, sizeof name, "%.31s", (name_hint && *name_hint) ? name_hint : "BRIDGE_PART");
+    snprintf(name, sizeof name, "%.31s", hint);
     for (n = 2; model_exists(name) && n < 1000; n++)
-        snprintf(name, sizeof name, "%.26s_%d", (name_hint && *name_hint) ? name_hint : "BRIDGE_PART", n);
+        snprintf(name, sizeof name, "%.26s_%d", hint, n);
 
     ProStringToWstring(wtemplate, tpath);
     ProStringToWstring(wname, name);
@@ -186,35 +382,158 @@ ProError mo_create_part(const char *name_hint, const char *template_path,
     return PRO_TK_NO_ERROR;
 }
 
-/* ------------------------------------------------------------------------ */
-/* Section: centred rectangle w x h at the intersection of the projected    */
-/* reference planes, then autodimension + solve.                            */
-/* ------------------------------------------------------------------------ */
-
-static ProError line_of_entity(ProSection sec, int id, double p[2], double q[2])
+ProError mo_measure(ProMdl part, double *volume, double bbox[6])
 {
-    Pro2dEntdef *ent; ProError err;
-    if ((err = ProSectionEntityGet(sec, id, &ent)) != PRO_TK_NO_ERROR) return err;
-    if (ent->type != PRO_2D_LINE && ent->type != PRO_2D_CENTER_LINE) return PRO_TK_INVALID_TYPE;
-    p[0] = ((Pro2dLinedef *)ent)->end1[0]; p[1] = ((Pro2dLinedef *)ent)->end1[1];
-    q[0] = ((Pro2dLinedef *)ent)->end2[0]; q[1] = ((Pro2dLinedef *)ent)->end2[1];
+    ProMassProperty mp;
+    Pro3dPnt outline[2];
+    ProError err;
+    int i;
+
+    mo_last_error[0] = 0;
+    *volume = -1.0;
+    for (i = 0; i < 6; i++) bbox[i] = 0.0;
+    if ((err = ProSolidRegenerate((ProSolid)part, PRO_REGEN_NO_FLAGS)) != PRO_TK_NO_ERROR) FAIL(err, "regenerate");
+    ProMdlDisplay(part);
+    if ((err = ProSolidOutlineGet((ProSolid)part, outline)) != PRO_TK_NO_ERROR) FAIL(err, "bounding box");
+    for (i = 0; i < 3; i++) { bbox[i] = outline[0][i]; bbox[3 + i] = outline[1][i]; }
+    /* Plain ProSolidMassPropertyGet fails without material density; volume doesn't need it. */
+    err = ProSolidMassPropertyWithDensityGet((ProSolid)part, NULL, PRO_MP_DENS_USE_IF_MISSING, 1.0, &mp);
+    if (err != PRO_TK_NO_ERROR) FAIL(err, "mass properties");
+    *volume = mp.volume;
     return PRO_TK_NO_ERROR;
 }
 
-static int intersect(const double a1[2], const double a2[2],
-                     const double b1[2], const double b2[2], double out[2])
+/* ------------------------------------------------------------------------ */
+/* Feature info / delete                                                    */
+/* ------------------------------------------------------------------------ */
+
+static int feature_failed(ProMdl part, int feat_id)
 {
-    double d1x = a2[0] - a1[0], d1y = a2[1] - a1[1];
-    double d2x = b2[0] - b1[0], d2y = b2[1] - b1[1];
-    double den = d1x * d2y - d1y * d2x, t;
-    if (fabs(den) < 1e-12) return 0;
-    t = ((b1[0] - a1[0]) * d2y - (b1[1] - a1[1]) * d2x) / den;
-    out[0] = a1[0] + t * d1x;
-    out[1] = a1[1] + t * d1y;
-    return 1;
+    int *failed = NULL, n = 0, i, hit = 0;
+    if (ProSolidFailedfeaturesList((ProSolid)part, &failed, NULL, NULL) != PRO_TK_NO_ERROR || !failed) return 0;
+    ProArraySizeGet((ProArray)failed, &n);
+    for (i = 0; i < n; i++) if (failed[i] == feat_id) hit = 1;
+    ProArrayFree((ProArray *)&failed);
+    return hit;
 }
 
-/* Runs one section operation with its own error list; records the first message on failure. */
+void mo_feature_status(ProMdl part, int feat_id, char *out, size_t cap)
+{
+    static const char *names[] = { "ACTIVE", "INACTIVE", "FAMTAB_SUPPRESSED",
+        "SIMP_REP_SUPPRESSED", "PROG_SUPPRESSED", "SUPPRESSED", "UNREGENERATED" };
+    ProFeature f;
+    ProFeatStatus st;
+    ProBoolean incomplete = PRO_B_FALSE;
+
+    if (ProFeatureInit((ProSolid)part, feat_id, &f) != PRO_TK_NO_ERROR) { snprintf(out, cap, "NOT_FOUND"); return; }
+    if (ProFeatureStatusGet(&f, &st) != PRO_TK_NO_ERROR) { snprintf(out, cap, "UNKNOWN"); return; }
+    ProFeatureIsIncomplete(&f, &incomplete);
+    snprintf(out, cap, "%s%s%s", (st >= 0 && st <= 6) ? names[st] : "INVALID",
+             incomplete ? ",INCOMPLETE" : "", feature_failed(part, feat_id) ? ",FAILED" : "");
+}
+
+ProError mo_feature_delete(ProMdl part, int feat_id)
+{
+    int *ids = NULL;
+    ProFeatureDeleteOptions *opts = NULL;
+    ProError err;
+    ProArrayAlloc(1, sizeof(int), 1, (ProArray *)&ids);
+    ProArrayAlloc(1, sizeof(ProFeatureDeleteOptions), 1, (ProArray *)&opts);
+    ids[0] = feat_id;
+    opts[0] = PRO_FEAT_DELETE_CLIP;
+    err = ProFeatureWithoptionsDelete((ProSolid)part, ids, opts, PRO_REGEN_NO_FLAGS);
+    ProArrayFree((ProArray *)&ids);
+    ProArrayFree((ProArray *)&opts);
+    return err;
+}
+
+typedef struct { ProMdl part; mo_feature_cb cb; void *data; } visit_ctx;
+
+static ProError visit_feature(ProFeature *f, ProError status, ProAppData app)
+{
+    visit_ctx *c = (visit_ctx *)app;
+    ProBoolean visible = PRO_B_TRUE;
+    ProFeattype type = 0;
+    ProName wname;
+    char name[PRO_NAME_SIZE] = "", st[64];
+
+    ProFeatureVisibilityGet(f, &visible);
+    if (!visible) return PRO_TK_NO_ERROR;          /* skip internal features */
+    ProFeatureTypeGet(f, &type);
+    if (ProModelitemNameGet((ProModelitem *)f, wname) == PRO_TK_NO_ERROR)
+        ProWstringToString(name, wname);
+    mo_feature_status(c->part, f->id, st, sizeof st);
+    c->cb(f->id, name, (int)type, st, c->data);
+    return PRO_TK_NO_ERROR;
+}
+
+ProError mo_visit_features(ProMdl part, mo_feature_cb cb, void *data)
+{
+    visit_ctx c;
+    c.part = part; c.cb = cb; c.data = data;
+    return ProSolidFeatVisit((ProSolid)part, visit_feature, NULL, (ProAppData)&c);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Sketch construction                                                      */
+/* ------------------------------------------------------------------------ */
+
+typedef struct {
+    ProMatrix m;
+    int transposed;            /* 0: rows = axes/origin, 1: columns */
+} sk_xform;
+
+static void xf_axis(const sk_xform *x, int k, double out[3])
+{
+    int j;
+    for (j = 0; j < 3; j++) out[j] = x->transposed ? x->m[j][k] : x->m[k][j];
+}
+
+static void xf_to_model(const sk_xform *x, const double uv[2], double out[3])
+{
+    double ax[3], ay[3], o[3];
+    int j;
+    xf_axis(x, 0, ax); xf_axis(x, 1, ay); xf_axis(x, 3, o);
+    for (j = 0; j < 3; j++) out[j] = o[j] + uv[0] * ax[j] + uv[1] * ay[j];
+}
+
+static void xf_to_2d(const sk_xform *x, const double p[3], double uv[2])
+{
+    double ax[3], ay[3], o[3], d[3];
+    xf_axis(x, 0, ax); xf_axis(x, 1, ay); xf_axis(x, 3, o);
+    sub3(p, o, d);
+    uv[0] = dot3(d, ax) / dot3(ax, ax);
+    uv[1] = dot3(d, ay) / dot3(ay, ay);
+}
+
+typedef struct {
+    const char *name;
+    ProSelection sel;
+    double origin[3], normal[3];
+} ref_plane;
+
+/* Worst distance of the projected reference lines (mapped back to 3D) from their planes. */
+static double xf_ref_error(const sk_xform *x, ProSection sec, const int *ids, const ref_plane *refs, int n)
+{
+    double worst = 0.0;
+    int i, k;
+    for (i = 0; i < n; i++) {
+        Pro2dEntdef *ent;
+        Pro2dLinedef *ln;
+        if (ProSectionEntityGet(sec, ids[i], &ent) != PRO_TK_NO_ERROR) return 1e9;
+        if (ent->type != PRO_2D_LINE && ent->type != PRO_2D_CENTER_LINE) return 1e9;
+        ln = (Pro2dLinedef *)ent;
+        for (k = 0; k < 2; k++) {
+            double p[3], d[3], e;
+            xf_to_model(x, k == 0 ? ln->end1 : ln->end2, p);
+            sub3(p, refs[i].origin, d);
+            e = fabs(dot3(d, refs[i].normal));
+            if (e > worst) worst = e;
+        }
+    }
+    return worst;
+}
+
 static ProError sec_step(ProSection sec, ProError (*fn)(ProSection, ProWSecerror *), const char *what)
 {
     ProWSecerror errs;
@@ -232,48 +551,280 @@ static ProError sec_step(ProSection sec, ProError (*fn)(ProSection, ProWSecerror
     return err;
 }
 
-static ProError build_rect_section(ProSection sec, ProSelection ref_a, ProSelection ref_b,
-                                   double w, double h)
+static int circle_3pts(const double a[2], const double b[2], const double c[2], double ctr[2], double *r)
 {
-    int ida, idb, id, i;
-    double a1[2], a2[2], b1[2], b2[2], o[2], x[4], y[4];
-    Pro2dLinedef line;
+    double d = 2.0 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+    double a2 = a[0]*a[0] + a[1]*a[1], b2 = b[0]*b[0] + b[1]*b[1], c2 = c[0]*c[0] + c[1]*c[1];
+    if (fabs(d) < 1e-12) return 0;
+    ctr[0] = (a2 * (b[1] - c[1]) + b2 * (c[1] - a[1]) + c2 * (a[1] - b[1])) / d;
+    ctr[1] = (a2 * (c[0] - b[0]) + b2 * (a[0] - c[0]) + c2 * (b[0] - a[0])) / d;
+    *r = sqrt((a[0] - ctr[0]) * (a[0] - ctr[0]) + (a[1] - ctr[1]) * (a[1] - ctr[1]));
+    return 1;
+}
+
+static double norm_angle(double a) { while (a < 0) a += 2 * M_PI; while (a >= 2 * M_PI) a -= 2 * M_PI; return a; }
+
+/* What we asked the sketcher for, in section 2D coordinates, to verify after regenerate. */
+typedef struct {
+    int id;
+    int type;            /* PRO_2D_* */
+    double p[2], q[2];   /* line: ends; arc/circle: p = centre */
+    double r;            /* arc/circle radius */
+} sk_expect;
+
+static double dist2(const double a[2], const double b[2])
+{
+    return sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]));
+}
+
+/* Distance between a requested entity and a section entity (1e9 if different kinds). */
+static double entity_distance(const sk_expect *ex, const Pro2dEntdef *ent)
+{
+    if (ent->type != ex->type) return 1e9;
+    if (ex->type == PRO_2D_CENTER_LINE) {
+        /* Centerlines are infinite: the solver may slide their end points along
+         * the line, so compare the requested points against the actual line. */
+        const Pro2dLinedef *l = (const Pro2dLinedef *)ent;
+        double dx = l->end2[0] - l->end1[0], dy = l->end2[1] - l->end1[1], len = sqrt(dx * dx + dy * dy);
+        if (len < 1e-12) return 1e9;
+        return fmax(fabs((ex->p[0] - l->end1[0]) * dy - (ex->p[1] - l->end1[1]) * dx) / len,
+                    fabs((ex->q[0] - l->end1[0]) * dy - (ex->q[1] - l->end1[1]) * dx) / len);
+    }
+    if (ex->type == PRO_2D_LINE) {
+        const Pro2dLinedef *l = (const Pro2dLinedef *)ent;
+        /* the solver may swap the end points of a line */
+        double same = fmax(dist2(l->end1, ex->p), dist2(l->end2, ex->q));
+        double swap = fmax(dist2(l->end1, ex->q), dist2(l->end2, ex->p));
+        return fmin(same, swap);
+    }
+    if (ex->type == PRO_2D_ARC) {
+        const Pro2dArcdef *a = (const Pro2dArcdef *)ent;
+        return fmax(dist2(a->center, ex->p), fabs(a->radius - ex->r));
+    }
+    {
+        const Pro2dCircledef *c = (const Pro2dCircledef *)ent;
+        return fmax(dist2(c->center, ex->p), fabs(c->radius - ex->r));
+    }
+}
+
+/* Largest displacement between what was requested and what the section now holds.
+ * Entity ids can change on regenerate, so each requested entity is matched to
+ * the closest section entity of the same kind. */
+static double max_shift(ProSection sec, const sk_expect *ex, int n, int *worst_index)
+{
+    ProIntlist ids = NULL;
+    int n_ids = 0, i, k;
+    double worst = 0.0;
+
+    *worst_index = -1;
+    if (ProSectionEntityIdsGet(sec, &ids, &n_ids) != PRO_TK_NO_ERROR || !ids) return 1e9;
+    for (i = 0; i < n; i++) {
+        double best = 1e9;
+        for (k = 0; k < n_ids; k++) {
+            Pro2dEntdef *ent;
+            if (ProSectionEntityGet(sec, ids[k], &ent) == PRO_TK_NO_ERROR) {
+                double d = entity_distance(&ex[i], ent);
+                if (d < best) best = d;
+            }
+        }
+        if (best > worst) { worst = best; *worst_index = i; }
+    }
+    ProArrayFree((ProArray *)&ids);
+    return worst;
+}
+
+static void read_dims(ProSection sec, mo_sketch_info *info)
+{
+    ProIntlist ids = NULL;
+    int n = 0, i;
+    info->n_dims = 0;
+    if (ProSecdimIdsGet(sec, &ids, &n) != PRO_TK_NO_ERROR || !ids) return;
+    for (i = 0; i < n && info->n_dims < 32; i++) {
+        double val;
+        if (ProSecdimValueGet(sec, ids[i], &val) == PRO_TK_NO_ERROR) info->dims[info->n_dims++] = val;
+    }
+    ProArrayFree((ProArray *)&ids);
+}
+
+static ProError add_entity(ProSection sec, const sk_xform *x, const mo_entity *e, int index, sk_expect *ex)
+{
+    int id;
+    ProError err;
+    double a[2], b[2], c[2];
+
+    switch (e->type) {
+    case MO_LINE:
+    case MO_CENTERLINE: {
+        Pro2dLinedef ln;
+        ln.type = e->type == MO_LINE ? PRO_2D_LINE : PRO_2D_CENTER_LINE;
+        xf_to_2d(x, e->p1, ln.end1);
+        xf_to_2d(x, e->p2, ln.end2);
+        err = ProSectionEntityAdd(sec, (Pro2dEntdef *)&ln, &id);
+        if (err == PRO_TK_NO_ERROR && e->type == MO_CENTERLINE)
+            ProSectionEntityConstructionSet(sec, id, PRO_B_FALSE);   /* geometry centerline (revolve axis) */
+        ex->type = ln.type;
+        memcpy(ex->p, ln.end1, sizeof ex->p); memcpy(ex->q, ln.end2, sizeof ex->q);
+        break;
+    }
+    case MO_ARC3: {
+        Pro2dArcdef arc;
+        double sweep, am;
+        xf_to_2d(x, e->p1, a); xf_to_2d(x, e->p2, b); xf_to_2d(x, e->p3, c);
+        if (!circle_3pts(a, b, c, arc.center, &arc.radius))
+            FAIL(PRO_TK_BAD_INPUTS, "entity %d: arc points are collinear", index);
+        arc.type = PRO_2D_ARC;
+        arc.start_angle = norm_angle(atan2(a[1] - arc.center[1], a[0] - arc.center[0]));
+        am = norm_angle(atan2(b[1] - arc.center[1], b[0] - arc.center[0]) - arc.start_angle);
+        sweep = norm_angle(atan2(c[1] - arc.center[1], c[0] - arc.center[0]) - arc.start_angle);
+        if (am > sweep) {   /* mid point not on the CCW sweep start->end: go the other way */
+            arc.start_angle = norm_angle(atan2(c[1] - arc.center[1], c[0] - arc.center[0]));
+            sweep = 2 * M_PI - sweep;
+        }
+        arc.end_angle = arc.start_angle + sweep;
+        err = ProSectionEntityAdd(sec, (Pro2dEntdef *)&arc, &id);
+        ex->type = PRO_2D_ARC;
+        memcpy(ex->p, arc.center, sizeof ex->p); ex->r = arc.radius;
+        break;
+    }
+    case MO_CIRCLE: {
+        Pro2dCircledef ci;
+        ci.type = PRO_2D_CIRCLE;
+        xf_to_2d(x, e->p1, ci.center);
+        ci.radius = e->radius;
+        err = ProSectionEntityAdd(sec, (Pro2dEntdef *)&ci, &id);
+        ex->type = PRO_2D_CIRCLE;
+        memcpy(ex->p, ci.center, sizeof ex->p); ex->r = ci.radius;
+        break;
+    }
+    default:
+        FAIL(PRO_TK_BAD_INPUTS, "entity %d: unknown type", index);
+    }
+    if (err != PRO_TK_NO_ERROR) FAIL(err, "entity %d: ProSectionEntityAdd failed", index);
+    ex->id = id;
+    return PRO_TK_NO_ERROR;
+}
+
+static ProError build_section(ProSection sec, const mo_sketch *sk,
+                              const double sk_origin[3], const double sk_normal[3],
+                              ref_plane *refs, int n_refs, mo_sketch_info *info)
+{
+    sk_xform x;
+    sk_expect *ex;
+    int ids[3], i;
+    double err_rows, err_cols;
     ProError err;
 
-    if ((err = ProSectionEntityFromProjection(sec, ref_a, &ida)) != PRO_TK_NO_ERROR) FAIL(err, "project ref A");
-    if ((err = ProSectionEntityFromProjection(sec, ref_b, &idb)) != PRO_TK_NO_ERROR) FAIL(err, "project ref B");
-    if ((err = line_of_entity(sec, ida, a1, a2)) != PRO_TK_NO_ERROR) FAIL(err, "ref A is not a line");
-    if ((err = line_of_entity(sec, idb, b1, b2)) != PRO_TK_NO_ERROR) FAIL(err, "ref B is not a line");
-    if (!intersect(a1, a2, b1, b2, o)) FAIL(PRO_TK_GENERAL_ERROR, "sketch references are parallel");
-
-    x[0] = o[0] - w / 2; y[0] = o[1] - h / 2;
-    x[1] = o[0] + w / 2; y[1] = o[1] - h / 2;
-    x[2] = o[0] + w / 2; y[2] = o[1] + h / 2;
-    x[3] = o[0] - w / 2; y[3] = o[1] + h / 2;
-
-    for (i = 0; i < 4; i++) {
-        int j = (i + 1) % 4;
-        line.type = PRO_2D_LINE;
-        line.end1[0] = x[i]; line.end1[1] = y[i];
-        line.end2[0] = x[j]; line.end2[1] = y[j];
-        if ((err = ProSectionEntityAdd(sec, (Pro2dEntdef *)&line, &id)) != PRO_TK_NO_ERROR)
-            FAIL(err, "add sketch line %d", i);
+    /* Every sketch point must lie on the sketch plane */
+    for (i = 0; i < sk->n_ents; i++) {
+        const mo_entity *e = &sk->ents[i];
+        const double *pts[3] = { e->p1, e->p2, e->p3 };
+        int np = e->type == MO_ARC3 ? 3 : (e->type == MO_CIRCLE ? 1 : 2), k;
+        for (k = 0; k < np; k++) {
+            double d[3];
+            sub3(pts[k], sk_origin, d);
+            if (fabs(dot3(d, sk_normal)) > PLANE_TOL)
+                FAIL(PRO_TK_BAD_INPUTS, "entity %d point %d is %.4f mm off the sketch plane '%s'",
+                     i, k, dot3(d, sk_normal), sk->plane);
+        }
     }
 
-    /* Same sequence as PTC's UtilSect.c: autodim, fresh error list, regenerate (no solve). */
-    if ((err = sec_step(sec, ProSectionAutodim, "autodim")) != PRO_TK_NO_ERROR) return err;
-    return sec_step(sec, ProSectionRegenerate, "regenerate");
+    for (i = 0; i < n_refs; i++) {
+        if ((err = ProSectionEntityFromProjection(sec, refs[i].sel, &ids[i])) != PRO_TK_NO_ERROR)
+            FAIL(err, "project reference %s", refs[i].name);
+    }
+
+    /* Section location matrix: decide the layout by checking which one maps the
+     * projected reference lines back onto their planes. */
+    if ((err = ProSectionLocationGet(sec, x.m)) != PRO_TK_NO_ERROR) FAIL(err, "section location");
+    x.transposed = 0; err_rows = xf_ref_error(&x, sec, ids, refs, n_refs);
+    x.transposed = 1; err_cols = xf_ref_error(&x, sec, ids, refs, n_refs);
+    x.transposed = err_cols < err_rows;
+    info->max_ref_error = x.transposed ? err_cols : err_rows;
+    info->transform_ok = info->max_ref_error <= PLANE_TOL;
+    if (!info->transform_ok)
+        FAIL(PRO_TK_GENERAL_ERROR, "sketch transform check failed (ref error %.6f mm)", info->max_ref_error);
+
+    /* Small epsilon: Creo's default snaps nearly-satisfied constraints and moved
+     * hexagon corners by 0.0024 mm. Our input is exact, so nothing should snap. */
+    ProSectionEpsilonGet(sec, &info->default_epsilon);
+    ProSectionEpsilonSet(sec, sk->epsilon > 0 ? sk->epsilon : MO_SKETCH_EPSILON);
+
+    ex = (sk_expect *)calloc((size_t)sk->n_ents, sizeof(sk_expect));
+    for (i = 0; i < sk->n_ents; i++)
+        if ((err = add_entity(sec, &x, &sk->ents[i], i, &ex[i])) != PRO_TK_NO_ERROR) { free(ex); return err; }
+
+    if (sk->solve_mode == MO_SOLVE_RIGID || sk->solve_mode == MO_SOLVE_RIGID_AUTODIM) {
+        /* SolveRigid fixes every entity's coordinates relative to a sketch csys.
+         * Found empirically (Creo 13): the csys must sit where the two projected
+         * references cross (elsewhere it is unconstrained and SolveRigid fails), and
+         * that point must not coincide with a sketch vertex (also fails). */
+        Pro2dCoordSysdef cs;
+        double a1[2], a2[2], b1[2], b2[2], d1x, d1y, d2x, d2y, den, t;
+        int cs_id, k;
+        Pro2dEntdef *ea, *eb;
+        if (n_refs < 2) { free(ex); FAIL(PRO_TK_BAD_INPUTS, "rigid solve needs two sketch references"); }
+        /* ProSectionEntityGet returns a pointer into a buffer that the next call
+         * reuses - copy each line before fetching the other one. */
+        ProSectionEntityGet(sec, ids[0], &ea);
+        memcpy(a1, ((Pro2dLinedef *)ea)->end1, sizeof a1); memcpy(a2, ((Pro2dLinedef *)ea)->end2, sizeof a2);
+        ProSectionEntityGet(sec, ids[1], &eb);
+        memcpy(b1, ((Pro2dLinedef *)eb)->end1, sizeof b1); memcpy(b2, ((Pro2dLinedef *)eb)->end2, sizeof b2);
+        d1x = a2[0] - a1[0]; d1y = a2[1] - a1[1]; d2x = b2[0] - b1[0]; d2y = b2[1] - b1[1];
+        den = d1x * d2y - d1y * d2x;
+        if (fabs(den) < 1e-12) { free(ex); FAIL(PRO_TK_BAD_INPUTS, "sketch references %s and %s are parallel", refs[0].name, refs[1].name); }
+        t = ((b1[0] - a1[0]) * d2y - (b1[1] - a1[1]) * d2x) / den;
+        cs.type = PRO_2D_COORD_SYS;
+        cs.pnt[0] = a1[0] + t * d1x;
+        cs.pnt[1] = a1[1] + t * d1y;
+        for (k = 0; k < sk->n_ents; k++) {
+            if (dist2(ex[k].p, cs.pnt) < 1e-6 ||
+                ((ex[k].type == PRO_2D_LINE) && dist2(ex[k].q, cs.pnt) < 1e-6)) {
+                free(ex);
+                FAIL(PRO_TK_BAD_INPUTS, "sketch geometry (entity %d) lies where references %s and %s cross; "
+                     "pass other sketch refs (e.g. an offset datum plane)", k, refs[0].name, refs[1].name);
+            }
+        }
+        err = ProSectionEntityAdd(sec, (Pro2dEntdef *)&cs, &cs_id);
+        if (err != PRO_TK_NO_ERROR) snprintf(mo_last_error, sizeof mo_last_error, "add sketch coordinate system");
+        if (err == PRO_TK_NO_ERROR) err = sec_step(sec, ProSectionSolveRigid, "solve rigid");
+        if (err == PRO_TK_NO_ERROR && sk->solve_mode == MO_SOLVE_RIGID_AUTODIM)
+            err = sec_step(sec, ProSectionAutodim, "autodim");
+    } else {
+        /* PTC's UtilSect.c sequence: autodim, fresh error list, regenerate (no solve). */
+        err = sec_step(sec, ProSectionAutodim, "autodim");
+    }
+    if (err == PRO_TK_NO_ERROR) err = sec_step(sec, ProSectionRegenerate, "regenerate");
+
+    /* Guard: the solver must not have moved the geometry we asked for. */
+    if (err == PRO_TK_NO_ERROR) {
+        double limit = sk->max_shift > 0 ? sk->max_shift : MO_MAX_SHIFT;
+        info->max_point_shift = max_shift(sec, ex, sk->n_ents, &info->worst_entity);
+        read_dims(sec, info);
+        if (info->max_point_shift > limit) {
+            err = PRO_TK_GENERAL_ERROR;
+            snprintf(mo_last_error, sizeof mo_last_error,
+                     "sketch solver moved entity %d by %.6f mm (limit %.6f; solve_mode %d; Creo default epsilon %.6g)",
+                     info->worst_entity, info->max_point_shift, limit, sk->solve_mode, info->default_epsilon);
+        }
+    }
+    free(ex);
+    return err;
 }
 
 /* ------------------------------------------------------------------------ */
-/* Extrude                                                                  */
+/* Sketched features (extrude / revolve)                                    */
 /* ------------------------------------------------------------------------ */
 
-ProError mo_extrude_block(ProMdl model, double w, double h, double depth, int *feat_id)
+typedef enum { SK_EXTRUDE, SK_REVOLVE } sk_kind;
+
+static ProError create_sketched(ProMdl part, sk_kind kind, const char *name, const mo_sketch *sk,
+                                double amount, const mo_solid_opts *o, int *feat_id, mo_sketch_info *info)
 {
-    ProElement tree = NULL, depth_e, from_e, to_e, std_sec, setup, sk_elem, created = NULL, e;
-    ProSelection front = NULL, right = NULL, top = NULL, model_sel = NULL;
-    ProModelitem mdl_item;
+    ProElement tree = NULL, e, std_sec, setup, sk_elem, created = NULL;
+    ProSelection sk_sel = NULL, msel = NULL;
+    ref_plane refs[3];
+    int n_refs = 0, i, have_feature = 0;
+    double sk_o[3], sk_n[3];
     ProFeatureCreateOptions *opts = NULL;
     ProErrorlist errors;
     ProAsmcomppath comp_path;
@@ -282,107 +833,141 @@ ProError mo_extrude_block(ProMdl model, double w, double h, double depth, int *f
     ProError err;
 
     mo_last_error[0] = 0;
-    if ((err = datum_plane_select(model, "FRONT", &front)) != PRO_TK_NO_ERROR) goto done;
-    if ((err = datum_plane_select(model, "RIGHT", &right)) != PRO_TK_NO_ERROR) goto done;
-    if ((err = datum_plane_select(model, "TOP",   &top))   != PRO_TK_NO_ERROR) goto done;
+    memset(info, 0, sizeof *info);
+    memset(refs, 0, sizeof refs);
 
-    /* Element tree, same structure as PTC's UgSktExtrusionProtrusion.c */
+    if (!sk->plane || !sk->n_ents) FAIL(PRO_TK_BAD_INPUTS, "sketch needs a plane and entities");
+    if ((err = plane_selection(part, sk->plane, &sk_sel, sk_o, sk_n)) != PRO_TK_NO_ERROR) return err;
+
+    /* References: the requested planes, else default datum planes perpendicular to the sketch */
+    if (sk->refs[0]) {
+        for (i = 0; i < 2 && sk->refs[i]; i++) {
+            ref_plane *r = &refs[n_refs];
+            if ((err = plane_selection(part, sk->refs[i], &r->sel, r->origin, r->normal)) != PRO_TK_NO_ERROR) goto done;
+            n_refs++;
+            if (fabs(dot3(r->normal, sk_n)) > 1e-6) {
+                err = PRO_TK_BAD_INPUTS;
+                snprintf(mo_last_error, sizeof mo_last_error, "sketch ref '%s' is not perpendicular to '%s'",
+                         sk->refs[i], sk->plane);
+                goto done;
+            }
+            r->name = sk->refs[i];
+            snprintf(info->refs[i], sizeof info->refs[0], "%s", r->name);
+        }
+    } else {
+        for (i = 0; i < 3 && n_refs < 2; i++) {
+            ref_plane *r = &refs[n_refs];
+            if (strcmp(DEFAULT_PLANES[i], sk->plane) == 0) continue;
+            if (plane_selection(part, DEFAULT_PLANES[i], &r->sel, r->origin, r->normal) != PRO_TK_NO_ERROR) continue;
+            if (fabs(dot3(r->normal, sk_n)) > 1e-6) { ProSelectionFree(&r->sel); continue; }
+            r->name = DEFAULT_PLANES[i];
+            snprintf(info->refs[n_refs], sizeof info->refs[0], "%s", r->name);
+            n_refs++;
+        }
+    }
+    info->n_refs = n_refs;
+    if (n_refs == 0) { err = PRO_TK_E_NOT_FOUND; snprintf(mo_last_error, sizeof mo_last_error,
+        "no default datum plane is perpendicular to sketch plane '%s'", sk->plane); goto done; }
+
+    /* Element tree (PTC UgSktExtrusion*.c / UgSktRevolve*.c) */
     ProElementAlloc(PRO_E_FEATURE_TREE, &tree);
-    add_int(tree, PRO_E_FEATURE_FORM, PRO_EXTRUDE);
-    add_int(tree, PRO_E_EXT_SURF_CUT_SOLID_TYPE, PRO_EXT_FEAT_TYPE_SOLID);
-    add_int(tree, PRO_E_REMOVE_MATERIAL, PRO_EXT_MATERIAL_ADD);
-    add_int(tree, PRO_E_FEAT_FORM_IS_THIN, PRO_EXT_FEAT_FORM_NO_THIN);
-
-    add_compound(tree, PRO_E_STD_EXT_DEPTH, &depth_e);
-    add_compound(depth_e, PRO_E_EXT_DEPTH_FROM, &from_e);
-    add_int(from_e, PRO_E_EXT_DEPTH_FROM_TYPE, PRO_EXT_DEPTH_FROM_BLIND);
-    add_double(from_e, PRO_E_EXT_DEPTH_FROM_VALUE, depth);
-    add_compound(depth_e, PRO_E_EXT_DEPTH_TO, &to_e);
-    add_int(to_e, PRO_E_EXT_DEPTH_TO_TYPE, PRO_EXT_DEPTH_SYMMETRIC);
-
+    if (kind == SK_EXTRUDE) {
+        ProElement depth_e, from_e, to_e;
+        add_int(tree, PRO_E_FEATURE_FORM, PRO_EXTRUDE);
+        add_int(tree, PRO_E_EXT_SURF_CUT_SOLID_TYPE, PRO_EXT_FEAT_TYPE_SOLID);
+        add_int(tree, PRO_E_REMOVE_MATERIAL, o->cut ? PRO_EXT_MATERIAL_REMOVE : PRO_EXT_MATERIAL_ADD);
+        add_int(tree, PRO_E_FEAT_FORM_IS_THIN, PRO_EXT_FEAT_FORM_NO_THIN);
+        add_compound(tree, PRO_E_STD_EXT_DEPTH, &depth_e);
+        add_compound(depth_e, PRO_E_EXT_DEPTH_FROM, &from_e);
+        add_int(from_e, PRO_E_EXT_DEPTH_FROM_TYPE, PRO_EXT_DEPTH_FROM_BLIND);
+        add_double(from_e, PRO_E_EXT_DEPTH_FROM_VALUE, amount);
+        add_compound(depth_e, PRO_E_EXT_DEPTH_TO, &to_e);
+        add_int(to_e, PRO_E_EXT_DEPTH_TO_TYPE, PRO_EXT_DEPTH_SYMMETRIC);
+    } else {
+        ProElement ang, from_e, to_e;
+        add_int(tree, PRO_E_FEATURE_FORM, PRO_REVOLVE);
+        add_int(tree, PRO_E_EXT_SURF_CUT_SOLID_TYPE, PRO_REV_FEAT_TYPE_SOLID);
+        add_int(tree, PRO_E_REMOVE_MATERIAL, o->cut ? PRO_REV_MATERIAL_REMOVE : PRO_REV_MATERIAL_ADD);
+        add_int(tree, PRO_E_FEAT_FORM_IS_THIN, PRO_REV_FEAT_FORM_NO_THIN);
+        /* One-sided angle as documented in ProRevolve.h: TO = ANGLE (value), FROM = NONE.
+         * (The old sample's FROM=ANGLE + TO=SYMMETRIC is rejected for 360 deg.) */
+        add_compound(tree, PRO_E_REV_ANGLE, &ang);
+        add_compound(ang, PRO_E_REV_ANGLE_FROM, &from_e);
+        add_int(from_e, PRO_E_REV_ANGLE_FROM_TYPE, PRO_REV_ANG_FROM_NONE);
+        add_compound(ang, PRO_E_REV_ANGLE_TO, &to_e);
+        add_int(to_e, PRO_E_REV_ANGLE_TO_TYPE, PRO_REV_ANG_TO_ANGLE);
+        add_double(to_e, PRO_E_REV_ANGLE_TO_VAL, amount);
+    }
     add_compound(tree, PRO_E_STD_SECTION, &std_sec);
     add_compound(std_sec, PRO_E_STD_SEC_SETUP_PLANE, &setup);
-    add_ref(setup, PRO_E_STD_SEC_PLANE, front);
+    add_ref(setup, PRO_E_STD_SEC_PLANE, sk_sel);
     add_int(setup, PRO_E_STD_SEC_PLANE_VIEW_DIR, PRO_SEC_VIEW_DIR_SIDE_ONE);
     add_int(setup, PRO_E_STD_SEC_PLANE_ORIENT_DIR, PRO_SEC_ORIENT_DIR_RIGHT);
-    add_ref(setup, PRO_E_STD_SEC_PLANE_ORIENT_REF, right);
+    add_ref(setup, PRO_E_STD_SEC_PLANE_ORIENT_REF, refs[0].sel);
 
-    /* Create incomplete feature so Creo initialises the sketch */
-    ProMdlToModelitem(model, &mdl_item);
-    ProSelectionAlloc(NULL, &mdl_item, &model_sel);
+    /* Incomplete feature first, so Creo initialises the sketch */
+    model_selection(part, &msel);
     ProArrayAlloc(1, sizeof(ProFeatureCreateOptions), 1, (ProArray *)&opts);
     opts[0] = PRO_FEAT_CR_INCOMPLETE_FEAT;
-    err = ProFeatureWithoptionsCreate(model_sel, tree, opts, PRO_REGEN_NO_FLAGS, &feat, &errors);
-    if (err != PRO_TK_NO_ERROR) { snprintf(mo_last_error, sizeof mo_last_error, "create incomplete extrude"); goto done; }
+    memset(&errors, 0, sizeof errors);
+    err = ProFeatureWithoptionsCreate(msel, tree, opts, PRO_REGEN_NO_FLAGS, &feat, &errors);
+    if (err != PRO_TK_NO_ERROR) { note_errorlist("create incomplete feature", &errors); goto done; }
+    have_feature = 1;
 
     if ((err = ProFeatureElemtreeExtract(&feat, NULL, PRO_FEAT_EXTRACT_NO_OPTS, &created)) != PRO_TK_NO_ERROR) goto done;
     if ((err = elem_get(created, PRO_E_STD_SECTION, PRO_E_SKETCHER, &sk_elem)) != PRO_TK_NO_ERROR) goto done;
     if ((err = ProElementSpecialvalueGet(sk_elem, NULL, (void **)&section)) != PRO_TK_NO_ERROR) goto done;
 
-    if ((err = build_rect_section(section, right, top, w, h)) != PRO_TK_NO_ERROR) goto done;
+    if ((err = build_section(section, sk, sk_o, sk_n, refs, n_refs, info)) != PRO_TK_NO_ERROR) goto done;
 
-    /* Material side + direction (only valid once the section exists) */
-    if (elem_get(created, PRO_E_STD_MATRLSIDE, 0, &e) == PRO_TK_NO_ERROR)
-        ProElementIntegerSet(e, PRO_EXT_MATERIAL_SIDE_ONE);
-    if (elem_get(created, PRO_E_STD_DIRECTION, 0, &e) == PRO_TK_NO_ERROR)
-        ProElementIntegerSet(e, PRO_EXT_CR_IN_SIDE_TWO);
+    /* Material side / direction (valid once the section exists). Defaults follow PTC samples:
+     * extrude add SIDE_ONE, extrude cut SIDE_TWO; revolve left to Creo unless overridden. */
+    if (elem_get(created, PRO_E_STD_MATRLSIDE, 0, &e) == PRO_TK_NO_ERROR) {
+        int side = o->material_side;
+        if (!side && kind == SK_EXTRUDE) side = o->cut ? PRO_EXT_MATERIAL_SIDE_TWO : PRO_EXT_MATERIAL_SIDE_ONE;
+        if (side) ProElementIntegerSet(e, side);
+    }
+    if (elem_get(created, PRO_E_STD_DIRECTION, 0, &e) == PRO_TK_NO_ERROR) {
+        int dir = o->direction;
+        if (!dir && kind == SK_EXTRUDE) dir = PRO_EXT_CR_IN_SIDE_TWO;
+        if (dir) ProElementIntegerSet(e, dir);
+    }
 
-    /* Redefine to complete the feature */
-    ProSelectionAsmcomppathGet(model_sel, &comp_path);
-    opts[0] = PRO_FEAT_CR_DEFINE_MISS_ELEMS;
+    ProSelectionAsmcomppathGet(msel, &comp_path);
+    opts[0] = CREATE_OPT;
+    memset(&errors, 0, sizeof errors);
     err = ProFeatureWithoptionsRedefine(&comp_path, &feat, created, opts, PRO_REGEN_NO_FLAGS, &errors);
-    if (err != PRO_TK_NO_ERROR) snprintf(mo_last_error, sizeof mo_last_error, "complete extrude (redefine)");
-    else if (feat_id) *feat_id = feat.id;
+    if (err != PRO_TK_NO_ERROR) { note_errorlist("complete feature (redefine)", &errors); goto done; }
+
+    if (feature_failed(part, feat.id)) {
+        err = PRO_TK_GENERAL_ERROR;
+        snprintf(mo_last_error, sizeof mo_last_error, "feature failed to regenerate");
+        goto done;
+    }
+    *feat_id = feat.id;
+    rename_feature(part, feat.id, name);
 
 done:
     if (created) ProFeatureElemtreeFree(&feat, created);
+    if (err != PRO_TK_NO_ERROR && have_feature) mo_feature_delete(part, feat.id);   /* no half-built leftovers */
     if (tree) ProElementFree(&tree);
     if (opts) ProArrayFree((ProArray *)&opts);
-    if (model_sel) ProSelectionFree(&model_sel);
-    if (front) ProSelectionFree(&front);
-    if (right) ProSelectionFree(&right);
-    if (top) ProSelectionFree(&top);
+    if (msel) ProSelectionFree(&msel);
+    if (sk_sel) ProSelectionFree(&sk_sel);
+    for (i = 0; i < n_refs; i++) if (refs[i].sel) ProSelectionFree(&refs[i].sel);
     return err;
 }
 
-/* ------------------------------------------------------------------------ */
-/* Measurement                                                              */
-/* ------------------------------------------------------------------------ */
-
-ProError mo_measure(ProMdl part, double *volume, double bbox[6])
+ProError mo_extrude(ProMdl part, const char *name, const mo_sketch *sk, double depth,
+                    const mo_solid_opts *opts, int *feat_id, mo_sketch_info *info)
 {
-    ProMassProperty mp;
-    Pro3dPnt outline[2];
-    ProError err;
-    int i;
-
-    mo_last_error[0] = 0;
-    *volume = -1.0;
-    for (i = 0; i < 6; i++) bbox[i] = 0.0;
-    if ((err = ProSolidRegenerate((ProSolid)part, PRO_REGEN_NO_FLAGS)) != PRO_TK_NO_ERROR) FAIL(err, "regenerate");
-    ProMdlDisplay(part);
-    if ((err = ProSolidOutlineGet((ProSolid)part, outline)) != PRO_TK_NO_ERROR) FAIL(err, "bounding box");
-    for (i = 0; i < 3; i++) { bbox[i] = outline[0][i]; bbox[3 + i] = outline[1][i]; }
-    /* Plain ProSolidMassPropertyGet fails with GENERAL_ERROR when the part has no
-     * material density (e.g. fresh mmns template). Volume doesn't depend on density,
-     * so supply 1.0 only if missing; the part's own mass settings are not changed. */
-    err = ProSolidMassPropertyWithDensityGet((ProSolid)part, NULL, PRO_MP_DENS_USE_IF_MISSING, 1.0, &mp);
-    if (err != PRO_TK_NO_ERROR) FAIL(err, "mass properties");
-    *volume = mp.volume;
-    return PRO_TK_NO_ERROR;
+    if (depth <= 0) FAIL(PRO_TK_BAD_INPUTS, "depth must be > 0");
+    return create_sketched(part, SK_EXTRUDE, name, sk, depth, opts, feat_id, info);
 }
 
-void mo_feature_status(ProMdl part, int feat_id, char *out, size_t cap)
+ProError mo_revolve(ProMdl part, const char *name, const mo_sketch *sk, double angle,
+                    const mo_solid_opts *opts, int *feat_id, mo_sketch_info *info)
 {
-    static const char *names[] = { "ACTIVE", "INACTIVE", "FAMTAB_SUPPRESSED",
-        "SIMP_REP_SUPPRESSED", "PROG_SUPPRESSED", "SUPPRESSED", "UNREGENERATED" };
-    ProFeature f;
-    ProFeatStatus st;
-    ProBoolean incomplete = PRO_B_FALSE;
-
-    if (ProFeatureInit((ProSolid)part, feat_id, &f) != PRO_TK_NO_ERROR) { snprintf(out, cap, "NOT_FOUND"); return; }
-    if (ProFeatureStatusGet(&f, &st) != PRO_TK_NO_ERROR) { snprintf(out, cap, "UNKNOWN"); return; }
-    ProFeatureIsIncomplete(&f, &incomplete);
-    snprintf(out, cap, "%s%s", (st >= 0 && st <= 6) ? names[st] : "INVALID",
-             incomplete ? ",INCOMPLETE" : "");
+    if (angle <= 0 || angle > 360) FAIL(PRO_TK_BAD_INPUTS, "angle must be in (0, 360]");
+    return create_sketched(part, SK_REVOLVE, name, sk, angle, opts, feat_id, info);
 }

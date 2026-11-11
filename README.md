@@ -36,6 +36,34 @@ Nothing in `C:\Program Files\PTC\...` gets modified, copied or linked into this 
 . .\scripts\set_creo_env.ps1
 ```
 
+Python side (creo-mcp-sm), one-time setup:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python -m pip install -e ".[dev]"
+.\.venv\Scripts\python -m pytest            # run tests
+```
+
+Convert a customer feature-list JSON into a Model Plan (the features creo-bridge will build):
+
+```powershell
+.\.venv\Scripts\creo-plan-from-customer input\<file>.json -o work\<name>_model_plan.json
+```
+
+Build a Model Plan in Creo. Needs Creo running with `creo_bridge` started: register `build\bridge-release\protk.dat` under Auxiliary Applications. The build checks the volume and bounding box against the plan:
+
+```powershell
+.\scripts\build_bridge.ps1                                    # build the DLL (stop creo_bridge in Creo first)
+.\.venv\Scripts\creo-build-plan work\<name>_model_plan.json --dry-run   # show the bridge steps only
+.\.venv\Scripts\creo-build-plan work\<name>_model_plan.json -o work\<name>_build_report.json
+```
+
+Regenerate the JSON Schema files in `schemas/` after changing the pydantic models:
+
+```powershell
+.\.venv\Scripts\python -m creo_mcp_sm.schemas
+```
+
 Machine-specific overrides go in `scripts/*.local.ps1`, which git ignores.
 
 Use a Creo working folder outside the repo (e.g. `C:\CreoWork\toolkit-dev`) or the git-ignored `work/`, so trail files and model versions stay out of git.

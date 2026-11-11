@@ -1,0 +1,556 @@
+{
+  "$defs": {
+    "DatumFeature": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "view_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "View Id"
+        },
+        "feature_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Feature Ref"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "title": "DatumFeature",
+      "type": "object"
+    },
+    "DatumRef": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "material_modifier": {
+          "anyOf": [
+            {
+              "enum": [
+                "MMC",
+                "LMC",
+                "RFS"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Material Modifier"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "title": "DatumRef",
+      "type": "object"
+    },
+    "Dimension": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "linear",
+            "diameter",
+            "radius",
+            "angular",
+            "chamfer",
+            "thread"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "nominal": {
+          "title": "Nominal",
+          "type": "number"
+        },
+        "tolerance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Tolerance"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "view_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "View Id"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Raw text as printed on the drawing",
+          "title": "Text"
+        },
+        "feature_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Model Plan feature id it constrains, once mapped",
+          "title": "Feature Ref"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "nominal"
+      ],
+      "title": "Dimension",
+      "type": "object"
+    },
+    "GtolFrame": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "characteristic": {
+          "enum": [
+            "straightness",
+            "flatness",
+            "circularity",
+            "cylindricity",
+            "profile_line",
+            "profile_surface",
+            "perpendicularity",
+            "angularity",
+            "parallelism",
+            "position",
+            "concentricity",
+            "symmetry",
+            "circular_runout",
+            "total_runout"
+          ],
+          "title": "Characteristic",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        },
+        "diameter_zone": {
+          "default": false,
+          "title": "Diameter Zone",
+          "type": "boolean"
+        },
+        "material_modifier": {
+          "anyOf": [
+            {
+              "enum": [
+                "MMC",
+                "LMC",
+                "RFS"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Material Modifier"
+        },
+        "datums": {
+          "items": {
+            "$ref": "#/$defs/DatumRef"
+          },
+          "title": "Datums",
+          "type": "array"
+        },
+        "view_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "View Id"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        },
+        "feature_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Feature Ref"
+        }
+      },
+      "required": [
+        "id",
+        "characteristic",
+        "value"
+      ],
+      "title": "GtolFrame",
+      "type": "object"
+    },
+    "Note": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "title": "Note",
+      "type": "object"
+    },
+    "SurfaceFinish": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "parameter": {
+          "default": "Ra",
+          "enum": [
+            "Ra",
+            "Rz"
+          ],
+          "title": "Parameter",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "number"
+        },
+        "feature_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Feature Ref"
+        }
+      },
+      "required": [
+        "id",
+        "value"
+      ],
+      "title": "SurfaceFinish",
+      "type": "object"
+    },
+    "TitleBlock": {
+      "additionalProperties": false,
+      "properties": {
+        "part_number": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Part Number"
+        },
+        "material": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Material"
+        },
+        "units": {
+          "default": "mm",
+          "enum": [
+            "mm",
+            "inch"
+          ],
+          "title": "Units",
+          "type": "string"
+        },
+        "general_tolerance": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "e.g. \"ISO 2768-mK\"",
+          "title": "General Tolerance"
+        }
+      },
+      "title": "TitleBlock",
+      "type": "object"
+    },
+    "Tolerance": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "symmetric",
+            "plus_minus",
+            "limits",
+            "fit",
+            "general"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "upper": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Upper"
+        },
+        "lower": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lower"
+        },
+        "fit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "ISO fit code, e.g. \"h6\"",
+          "title": "Fit"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "Tolerance",
+      "type": "object"
+    },
+    "View": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "front",
+            "top",
+            "right",
+            "left",
+            "bottom",
+            "back",
+            "section",
+            "detail",
+            "auxiliary",
+            "isometric"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "projection": {
+          "anyOf": [
+            {
+              "enum": [
+                "first_angle",
+                "third_angle"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Projection"
+        },
+        "scale": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scale"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "title": "View",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "0.1",
+      "default": "0.1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "title_block": {
+      "$ref": "#/$defs/TitleBlock"
+    },
+    "views": {
+      "items": {
+        "$ref": "#/$defs/View"
+      },
+      "title": "Views",
+      "type": "array"
+    },
+    "dimensions": {
+      "items": {
+        "$ref": "#/$defs/Dimension"
+      },
+      "title": "Dimensions",
+      "type": "array"
+    },
+    "gtols": {
+      "items": {
+        "$ref": "#/$defs/GtolFrame"
+      },
+      "title": "Gtols",
+      "type": "array"
+    },
+    "datum_features": {
+      "items": {
+        "$ref": "#/$defs/DatumFeature"
+      },
+      "title": "Datum Features",
+      "type": "array"
+    },
+    "surface_finishes": {
+      "items": {
+        "$ref": "#/$defs/SurfaceFinish"
+      },
+      "title": "Surface Finishes",
+      "type": "array"
+    },
+    "notes": {
+      "items": {
+        "$ref": "#/$defs/Note"
+      },
+      "title": "Notes",
+      "type": "array"
+    }
+  },
+  "title": "DrawingIR",
+  "type": "object"
+}

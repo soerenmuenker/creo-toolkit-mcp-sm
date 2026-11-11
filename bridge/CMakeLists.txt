@@ -42,8 +42,11 @@ set(PROTK_SYSLIBS kernel32 user32 wsock32 advapi32 mpr winspool netapi32 psapi g
 # ---------------------------------------------------------------------------
 add_library(creo_bridge SHARED
   src/creo_bridge_dll.c
+  src/commands.c
   src/model_ops.c
-  src/server_win.c)
+  src/server_win.c
+  third_party/cjson/cJSON.c)          # cJSON v1.7.18, MIT (third_party/cjson/LICENSE)
+target_include_directories(creo_bridge PRIVATE third_party/cjson)
 target_link_libraries(creo_bridge PRIVATE protk_settings
   "${PROTK_LIBDIR}/protk_dll_NU.lib"
   "${PROTK_LIBDIR}/ucore.lib"

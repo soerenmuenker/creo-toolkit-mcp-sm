@@ -1,0 +1,74 @@
+{
+  "id": "SAMPLE-0001",
+  "units": "mm",
+  "coordinate_system": "right_handed_xyz",
+  "part_classification": {
+    "kind": "machined",
+    "confidence": 0.9,
+    "evidence": ["Synthetic test shaft, not customer data."]
+  },
+  "base": {
+    "id": "left_journal",
+    "kind": "cylinder",
+    "parameters": {"radius": 10, "length": 20, "axis": "x", "origin_x": 0, "origin_y": 0, "origin_z": 0},
+    "source_observation_ids": []
+  },
+  "features": [
+    {
+      "id": "hex_body",
+      "kind": "hexagonal_prism",
+      "parameters": {"across_flats": 24, "length": 100, "axis": "x", "rotation_degrees": 0,
+                     "origin_x": 20, "origin_y": 0, "origin_z": 0},
+      "source_observation_ids": []
+    },
+    {
+      "id": "right_journal",
+      "kind": "stepped_cylinder",
+      "parameters": {"radius": 8, "length": 40, "axis": "x", "origin_x": 120, "origin_y": 0, "origin_z": 0},
+      "source_observation_ids": []
+    },
+    {
+      "id": "radial_m5_a",
+      "kind": "radial_tapped_hole",
+      "parameters": {"radius": 2.1, "depth": 8, "axis": "z", "direction": -1,
+                     "origin_x": 30, "origin_y": 0, "origin_z": 12, "thread_designation": "M5"},
+      "source_observation_ids": []
+    },
+    {
+      "id": "radial_m5_a_drill_extension",
+      "kind": "blind_hole",
+      "parameters": {"radius": 2.1, "depth": 2, "axis": "z", "direction": -1,
+                     "origin_x": 30, "origin_y": 0, "origin_z": 4},
+      "source_observation_ids": []
+    },
+    {
+      "id": "radial_m5_b",
+      "kind": "radial_tapped_hole",
+      "parameters": {"radius": 2.1, "depth": 8, "axis": "z", "direction": -1,
+                     "origin_x": 110, "origin_y": 0, "origin_z": 12, "thread_designation": "M5"},
+      "source_observation_ids": []
+    },
+    {
+      "id": "radial_m5_b_drill_extension",
+      "kind": "blind_hole",
+      "parameters": {"radius": 2.1, "depth": 2, "axis": "z", "direction": -1,
+                     "origin_x": 110, "origin_y": 0, "origin_z": 4},
+      "source_observation_ids": []
+    },
+    {
+      "id": "right_keyway",
+      "kind": "keyway",
+      "parameters": {"length": 25, "width": 5, "depth": 3, "axis": "z", "direction": -1,
+                     "origin_x": 140, "origin_y": 0, "origin_z": 8},
+      "source_observation_ids": []
+    },
+    {
+      "id": "end_axial_m6",
+      "kind": "axial_tapped_hole",
+      "parameters": {"radius": 2.5, "depth": 12, "axis": "x", "direction": -1,
+                     "origin_x": 160, "origin_y": 0, "origin_z": 0, "thread_designation": "M6"},
+      "source_observation_ids": []
+    }
+  ],
+  "relationships": []
+}

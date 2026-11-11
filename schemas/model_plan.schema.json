@@ -1,0 +1,692 @@
+{
+  "$defs": {
+    "Ambiguity": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "feature_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Feature Ids",
+          "type": "array"
+        },
+        "question": {
+          "title": "Question",
+          "type": "string"
+        },
+        "assumption": {
+          "title": "Assumption",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "question",
+        "assumption"
+      ],
+      "title": "Ambiguity",
+      "type": "object"
+    },
+    "Check": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        },
+        "detail": {
+          "default": "",
+          "title": "Detail",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "passed"
+      ],
+      "title": "Check",
+      "type": "object"
+    },
+    "DesignIntent": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "mirror_pair",
+          "title": "Kind",
+          "type": "string"
+        },
+        "feature_ids": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "title": "Feature Ids",
+          "type": "array"
+        },
+        "plane_point": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Plane Point",
+          "type": "array"
+        },
+        "plane_normal": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Plane Normal",
+          "type": "array"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "feature_ids",
+        "plane_point",
+        "plane_normal"
+      ],
+      "title": "DesignIntent",
+      "type": "object"
+    },
+    "Hole": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Stable id within the plan",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "description": "Creo feature name (max 31 chars)",
+          "pattern": "^[A-Z][A-Z0-9_]{0,30}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "source_ids": {
+          "description": "Ids in the source document this feature came from",
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Ids",
+          "type": "array"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "type": {
+          "const": "hole",
+          "default": "hole",
+          "title": "Type",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "simple",
+            "tapped"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "entry_point": {
+          "description": "Point on the surface where the hole starts",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Entry Point",
+          "type": "array"
+        },
+        "direction": {
+          "description": "Into the material",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Direction",
+          "type": "array"
+        },
+        "diameter": {
+          "description": "Drill diameter (tap drill for tapped holes)",
+          "exclusiveMinimum": 0,
+          "title": "Diameter",
+          "type": "number"
+        },
+        "depth": {
+          "description": "Drill depth to the shoulder, excluding the tip",
+          "exclusiveMinimum": 0,
+          "title": "Depth",
+          "type": "number"
+        },
+        "tip": {
+          "default": "cone_118",
+          "enum": [
+            "cone_118",
+            "flat"
+          ],
+          "title": "Tip",
+          "type": "string"
+        },
+        "thread": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "entry_point",
+        "direction",
+        "diameter",
+        "depth"
+      ],
+      "title": "Hole",
+      "type": "object"
+    },
+    "PolygonExtrude": {
+      "additionalProperties": false,
+      "description": "Regular prism (e.g. hex body) extruded along an axis.",
+      "properties": {
+        "id": {
+          "description": "Stable id within the plan",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "description": "Creo feature name (max 31 chars)",
+          "pattern": "^[A-Z][A-Z0-9_]{0,30}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "source_ids": {
+          "description": "Ids in the source document this feature came from",
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Ids",
+          "type": "array"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "type": {
+          "const": "polygon_extrude",
+          "default": "polygon_extrude",
+          "title": "Type",
+          "type": "string"
+        },
+        "axis_origin": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Axis Origin",
+          "type": "array"
+        },
+        "axis_direction": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Axis Direction",
+          "type": "array"
+        },
+        "start": {
+          "title": "Start",
+          "type": "number"
+        },
+        "end": {
+          "title": "End",
+          "type": "number"
+        },
+        "sides": {
+          "minimum": 3,
+          "title": "Sides",
+          "type": "integer"
+        },
+        "across_flats": {
+          "exclusiveMinimum": 0,
+          "title": "Across Flats",
+          "type": "number"
+        },
+        "flat_normal": {
+          "description": "Outward normal of one flat face",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Flat Normal",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "axis_origin",
+        "axis_direction",
+        "start",
+        "end",
+        "sides",
+        "across_flats",
+        "flat_normal"
+      ],
+      "title": "PolygonExtrude",
+      "type": "object"
+    },
+    "RevolveSegment": {
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "description": "Position along the axis where the segment starts",
+          "title": "Start",
+          "type": "number"
+        },
+        "end": {
+          "title": "End",
+          "type": "number"
+        },
+        "radius": {
+          "exclusiveMinimum": 0,
+          "title": "Radius",
+          "type": "number"
+        },
+        "source_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Id"
+        },
+        "fill": {
+          "default": false,
+          "description": "True if the segment only fills space covered by another feature (e.g. core under a hex)",
+          "title": "Fill",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "radius"
+      ],
+      "title": "RevolveSegment",
+      "type": "object"
+    },
+    "SlotCut": {
+      "additionalProperties": false,
+      "description": "Straight slot / keyway milled into a surface.",
+      "properties": {
+        "id": {
+          "description": "Stable id within the plan",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "description": "Creo feature name (max 31 chars)",
+          "pattern": "^[A-Z][A-Z0-9_]{0,30}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "source_ids": {
+          "description": "Ids in the source document this feature came from",
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Ids",
+          "type": "array"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "type": {
+          "const": "slot_cut",
+          "default": "slot_cut",
+          "title": "Type",
+          "type": "string"
+        },
+        "center": {
+          "description": "Centre of the slot on the surface before cutting",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Center",
+          "type": "array"
+        },
+        "length_direction": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Length Direction",
+          "type": "array"
+        },
+        "depth_direction": {
+          "description": "Into the material",
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Depth Direction",
+          "type": "array"
+        },
+        "length": {
+          "description": "Overall length including rounded ends",
+          "exclusiveMinimum": 0,
+          "title": "Length",
+          "type": "number"
+        },
+        "width": {
+          "exclusiveMinimum": 0,
+          "title": "Width",
+          "type": "number"
+        },
+        "depth": {
+          "exclusiveMinimum": 0,
+          "title": "Depth",
+          "type": "number"
+        },
+        "ends": {
+          "default": "rounded",
+          "enum": [
+            "rounded",
+            "square"
+          ],
+          "title": "Ends",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "center",
+        "length_direction",
+        "depth_direction",
+        "length",
+        "width",
+        "depth"
+      ],
+      "title": "SlotCut",
+      "type": "object"
+    },
+    "SourceInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "title": "Format",
+          "type": "string"
+        },
+        "document_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document Id"
+        },
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File"
+        }
+      },
+      "required": [
+        "format"
+      ],
+      "title": "SourceInfo",
+      "type": "object"
+    },
+    "SteppedRevolve": {
+      "additionalProperties": false,
+      "description": "Solid of revolution made from consecutive cylindrical steps along an axis.",
+      "properties": {
+        "id": {
+          "description": "Stable id within the plan",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "description": "Creo feature name (max 31 chars)",
+          "pattern": "^[A-Z][A-Z0-9_]{0,30}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "source_ids": {
+          "description": "Ids in the source document this feature came from",
+          "items": {
+            "type": "string"
+          },
+          "title": "Source Ids",
+          "type": "array"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "type": {
+          "const": "stepped_revolve",
+          "default": "stepped_revolve",
+          "title": "Type",
+          "type": "string"
+        },
+        "axis_origin": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Axis Origin",
+          "type": "array"
+        },
+        "axis_direction": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Axis Direction",
+          "type": "array"
+        },
+        "segments": {
+          "items": {
+            "$ref": "#/$defs/RevolveSegment"
+          },
+          "minItems": 1,
+          "title": "Segments",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "axis_origin",
+        "axis_direction",
+        "segments"
+      ],
+      "title": "SteppedRevolve",
+      "type": "object"
+    },
+    "ThreadSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "designation": {
+          "description": "e.g. \"M6\"",
+          "title": "Designation",
+          "type": "string"
+        },
+        "nominal_diameter": {
+          "title": "Nominal Diameter",
+          "type": "number"
+        },
+        "pitch": {
+          "title": "Pitch",
+          "type": "number"
+        },
+        "depth": {
+          "description": "Full thread depth from the entry point",
+          "exclusiveMinimum": 0,
+          "title": "Depth",
+          "type": "number"
+        },
+        "standard": {
+          "default": "ISO metric coarse",
+          "title": "Standard",
+          "type": "string"
+        }
+      },
+      "required": [
+        "designation",
+        "nominal_diameter",
+        "pitch",
+        "depth"
+      ],
+      "title": "ThreadSpec",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "0.1",
+      "default": "0.1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "part_name": {
+      "description": "Creo model name (max 31 chars)",
+      "pattern": "^[A-Z0-9][A-Z0-9_-]{0,30}$",
+      "title": "Part Name",
+      "type": "string"
+    },
+    "units": {
+      "const": "mm",
+      "default": "mm",
+      "title": "Units",
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/$defs/SourceInfo"
+    },
+    "features": {
+      "description": "Build order",
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "hole": "#/$defs/Hole",
+            "polygon_extrude": "#/$defs/PolygonExtrude",
+            "slot_cut": "#/$defs/SlotCut",
+            "stepped_revolve": "#/$defs/SteppedRevolve"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/SteppedRevolve"
+          },
+          {
+            "$ref": "#/$defs/PolygonExtrude"
+          },
+          {
+            "$ref": "#/$defs/Hole"
+          },
+          {
+            "$ref": "#/$defs/SlotCut"
+          }
+        ]
+      },
+      "title": "Features",
+      "type": "array"
+    },
+    "design_intent": {
+      "items": {
+        "$ref": "#/$defs/DesignIntent"
+      },
+      "title": "Design Intent",
+      "type": "array"
+    },
+    "ambiguities": {
+      "items": {
+        "$ref": "#/$defs/Ambiguity"
+      },
+      "title": "Ambiguities",
+      "type": "array"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/Check"
+      },
+      "title": "Checks",
+      "type": "array"
+    }
+  },
+  "required": [
+    "part_name",
+    "source",
+    "features"
+  ],
+  "title": "ModelPlan",
+  "type": "object"
+}
