@@ -1,0 +1,53 @@
+# --- Customer / confidential data (never commit) ---
+input/
+samples/customer/
+
+# --- C/C++ build output ---
+build/
+out/
+x64/
+*.obj
+*.o
+*.dll
+*.exe
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.idb
+*.ipch
+*.tlog
+.vs/
+CMakeUserPresets.json
+
+# --- Python ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Creo session artefacts ---
+work/
+trail.txt*
+std.out
+*.log
+*.crc
+*.inf
+current_session.pro
+# Creo versioned model files (part.prt.1, drawing.drw.12, ...)
+*.prt.*
+*.asm.*
+*.drw.*
+*.frm.*
+
+# --- Local environment / editor ---
+.env
+*.local.ps1
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
