@@ -1,0 +1,1212 @@
+{
+ "note": "Recorded from Creo 13.4.1.0 (creo-bridge 0.3.0): geometry.surfaces + dimension.list of the sample shaft built with the dimensioned builder.",
+ "surfaces": [
+  {
+   "id": 63,
+   "type": "plane",
+   "origin": [
+    160,
+    0,
+    0
+   ],
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "box_min": [
+    160,
+    -8,
+    -8
+   ],
+   "box_max": [
+    160,
+    8,
+    8
+   ],
+   "area": 181.4269757448106,
+   "feature_id": 40,
+   "feature": "SHAFT_REVOLVE"
+  },
+  {
+   "id": 65,
+   "type": "cylinder",
+   "origin": [
+    -8,
+    0,
+    0
+   ],
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "radius": 8,
+   "box_min": [
+    120,
+    -8,
+    0
+   ],
+   "box_max": [
+    160,
+    8,
+    8
+   ],
+   "area": 883.723015564294,
+   "feature_id": 40,
+   "feature": "SHAFT_REVOLVE"
+  },
+  {
+   "id": 67,
+   "type": "plane",
+   "origin": [
+    120,
+    0,
+    0
+   ],
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "box_min": [
+    120,
+    -13.8564064606,
+    -12
+   ],
+   "box_max": [
+    120,
+    13.856406460599995,
+    12
+   ],
+   "area": 297.7687027500532,
+   "feature_id": 40,
+   "feature": "SHAFT_REVOLVE"
+  },
+  {
+   "id": 71,
+   "type": "plane",
+   "origin": [
+    20,
+    0,
+    0
+   ],
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "box_min": [
+    20,
+    -13.8564064606,
+    -12
+   ],
+   "box_max": [
+    20,
+    13.856406460599995,
+    12
+   ],
+   "area": 184.671367220821,
+   "feature_id": 40,
+   "feature": "SHAFT_REVOLVE"
+  },
+  {
+   "id": 73,
+   "type": "cylinder",
+   "origin": [
+    -8,
+    0,
+    0
+   ],
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "radius": 10,
+   "box_min": [
+    0,
+    -10,
+    0
+   ],
+   "box_max": [
+    20,
+    10,
+    10
+   ],
+   "area": 628.3185307179585,
+   "feature_id": 40,
+   "feature": "SHAFT_REVOLVE"
+  },
+  {
+   "id": 75,
+   "type": "plane",
+   "origin": [
+    0,
+    0,
+    0
+   ],
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "box_min": [
+    0,
+    -10,
+    -10.010019299051123
+   ],
+   "box_max": [
+    0,
+    10,
+    10.010019299051123
+   ],
+   "area": 314.159265358979,
+   "feature_id": 40,
+   "feature": "SHAFT_REVOLVE"
+  },
+  {
+   "id": 99,
+   "type": "cylinder",
+   "origin": [
+    -8,
+    0,
+    0
+   ],
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "radius": 8,
+   "box_min": [
+    120,
+    -8,
+    -8
+   ],
+   "box_max": [
+    160,
+    8,
+    9.797174393178826e-16
+   ],
+   "area": 1005.3096491487338,
+   "feature_id": 40,
+   "feature": "SHAFT_REVOLVE"
+  },
+  {
+   "id": 107,
+   "type": "cylinder",
+   "origin": [
+    -8,
+    0,
+    0
+   ],
+   "axis": [
+    1,
+    0,
+    0
+   ],
+   "radius": 10,
+   "box_min": [
+    0,
+    -10,
+    -10
+   ],
+   "box_max": [
+    20,
+    10,
+    1.2246467991473533e-15
+   ],
+   "area": 628.3185307179585,
+   "feature_id": 40,
+   "feature": "SHAFT_REVOLVE"
+  },
+  {
+   "id": 134,
+   "type": "plane",
+   "origin": [
+    20,
+    -6.9282032303,
+    12
+   ],
+   "axis": [
+    0,
+    -0.8660254037836733,
+    0.5000000000013256
+   ],
+   "box_min": [
+    20,
+    -13.8564064606,
+    0
+   ],
+   "box_max": [
+    120,
+    -6.9282032303,
+    12
+   ],
+   "area": 1385.6406460563264,
+   "feature_id": 117,
+   "feature": "HEX_BODY"
+  },
+  {
+   "id": 136,
+   "type": "plane",
+   "origin": [
+    20,
+    -13.8564064606,
+    0
+   ],
+   "axis": [
+    0,
+    -0.8660254037836734,
+    -0.5000000000013256
+   ],
+   "box_min": [
+    20,
+    -13.8564064606,
+    -12
+   ],
+   "box_max": [
+    120,
+    -6.9282032303,
+    0
+   ],
+   "area": 1385.6406460563267,
+   "feature_id": 117,
+   "feature": "HEX_BODY"
+  },
+  {
+   "id": 138,
+   "type": "plane",
+   "origin": [
+    20,
+    -6.928203230300002,
+    -12
+   ],
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "box_min": [
+    20,
+    -6.928203230300002,
+    -12
+   ],
+   "box_max": [
+    120,
+    6.928203230299997,
+    -12
+   ],
+   "area": 1385.64064606,
+   "feature_id": 117,
+   "feature": "HEX_BODY"
+  },
+  {
+   "id": 140,
+   "type": "plane",
+   "origin": [
+    20,
+    6.928203230299998,
+    -12
+   ],
+   "axis": [
+    0,
+    0.8660254037836734,
+    -0.5000000000013255
+   ],
+   "box_min": [
+    20,
+    6.928203230299998,
+    -12
+   ],
+   "box_max": [
+    120,
+    13.856406460599995,
+    0
+   ],
+   "area": 1385.6406460563262,
+   "feature_id": 117,
+   "feature": "HEX_BODY"
+  },
+  {
+   "id": 142,
+   "type": "plane",
+   "origin": [
+    20,
+    13.856406460599995,
+    0
+   ],
+   "axis": [
+    0,
+    0.8660254037742985,
+    0.5000000000175633
+   ],
+   "box_min": [
+    20,
+    6.92820323,
+    0
+   ],
+   "box_max": [
+    120,
+    13.856406460599995,
+    12
+   ],
+   "area": 1385.640646071326,
+   "feature_id": 117,
+   "feature": "HEX_BODY"
+  },
+  {
+   "id": 144,
+   "type": "plane",
+   "origin": [
+    20,
+    6.92820323,
+    12
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "box_min": [
+    20,
+    -6.9282032303,
+    12
+   ],
+   "box_max": [
+    120,
+    6.92820323,
+    12
+   ],
+   "area": 1357.931798825338,
+   "feature_id": 117,
+   "feature": "HEX_BODY"
+  },
+  {
+   "id": 173,
+   "type": "cone",
+   "origin": [
+    30,
+    0,
+    0.7381927000000008
+   ],
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "half_angle_deg": -58.99999999915563,
+   "box_min": [
+    27.9,
+    0,
+    0.7381927000000008
+   ],
+   "box_max": [
+    32.1,
+    2.1000000000000014,
+    2
+   ],
+   "area": 8.081516636895403,
+   "feature_id": 158,
+   "feature": "RADIAL_M5_A"
+  },
+  {
+   "id": 175,
+   "type": "cylinder",
+   "origin": [
+    30,
+    0,
+    13.613090365
+   ],
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "radius": 2.1000000000000014,
+   "box_min": [
+    27.9,
+    0,
+    2
+   ],
+   "box_max": [
+    32.1,
+    2.1000000000000014,
+    12
+   ],
+   "area": 65.9734457253857,
+   "feature_id": 158,
+   "feature": "RADIAL_M5_A"
+  },
+  {
+   "id": 191,
+   "type": "cone",
+   "origin": [
+    30,
+    0,
+    0.7381927000000008
+   ],
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "half_angle_deg": -58.99999999915563,
+   "box_min": [
+    27.9,
+    -2.1000000000000014,
+    0.7381927000000008
+   ],
+   "box_max": [
+    32.1,
+    2.5717582782094434e-16,
+    2
+   ],
+   "area": 8.081516636895403,
+   "feature_id": 158,
+   "feature": "RADIAL_M5_A"
+  },
+  {
+   "id": 193,
+   "type": "cylinder",
+   "origin": [
+    30,
+    0,
+    13.613090365
+   ],
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "radius": 2.1000000000000014,
+   "box_min": [
+    27.9,
+    -2.1000000000000014,
+    2
+   ],
+   "box_max": [
+    32.1,
+    2.5717582782094434e-16,
+    12
+   ],
+   "area": 65.9734457253857,
+   "feature_id": 158,
+   "feature": "RADIAL_M5_A"
+  },
+  {
+   "id": 238,
+   "type": "cone",
+   "origin": [
+    110,
+    0,
+    0.7381927000000008
+   ],
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "half_angle_deg": -58.99999999915545,
+   "box_min": [
+    107.9,
+    0,
+    0.7381927000000008
+   ],
+   "box_max": [
+    112.1,
+    2.099999999999987,
+    2
+   ],
+   "area": 8.081516636895305,
+   "feature_id": 223,
+   "feature": "RADIAL_M5_B"
+  },
+  {
+   "id": 240,
+   "type": "cylinder",
+   "origin": [
+    110,
+    0,
+    13.613090365
+   ],
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "radius": 2.099999999999987,
+   "box_min": [
+    107.9,
+    0,
+    2
+   ],
+   "box_max": [
+    112.1,
+    2.099999999999987,
+    12
+   ],
+   "area": 65.97344572538525,
+   "feature_id": 223,
+   "feature": "RADIAL_M5_B"
+  },
+  {
+   "id": 256,
+   "type": "cone",
+   "origin": [
+    110,
+    0,
+    0.7381927000000008
+   ],
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "half_angle_deg": -58.99999999915545,
+   "box_min": [
+    107.9,
+    -2.099999999999987,
+    0.7381927000000008
+   ],
+   "box_max": [
+    112.1,
+    2.571758278209426e-16,
+    2
+   ],
+   "area": 8.081516636895305,
+   "feature_id": 223,
+   "feature": "RADIAL_M5_B"
+  },
+  {
+   "id": 258,
+   "type": "cylinder",
+   "origin": [
+    110,
+    0,
+    13.613090365
+   ],
+   "axis": [
+    0,
+    0,
+    -1
+   ],
+   "radius": 2.099999999999987,
+   "box_min": [
+    107.9,
+    -2.099999999999987,
+    2
+   ],
+   "box_max": [
+    112.1,
+    2.571758278209426e-16,
+    12
+   ],
+   "area": 65.97344572538526,
+   "feature_id": 223,
+   "feature": "RADIAL_M5_B"
+  },
+  {
+   "id": 303,
+   "type": "cone",
+   "origin": [
+    146.49784845,
+    8.866415904326812e-16,
+    0
+   ],
+   "axis": [
+    -1,
+    6.12323399573675e-17,
+    0
+   ],
+   "half_angle_deg": -58.99999995906283,
+   "box_min": [
+    146.49784845,
+    -2.5,
+    0
+   ],
+   "box_max": [
+    148,
+    2.5000000000000018,
+    2.500000000000001
+   ],
+   "area": 11.453396599055122,
+   "feature_id": 288,
+   "feature": "END_AXIAL_M6"
+  },
+  {
+   "id": 305,
+   "type": "cylinder",
+   "origin": [
+    161.7251075775,
+    -4.5759117081327e-17,
+    0
+   ],
+   "axis": [
+    -1,
+    6.12323399573675e-17,
+    0
+   ],
+   "radius": 2.500000000000001,
+   "box_min": [
+    148,
+    -2.500000000000001,
+    0
+   ],
+   "box_max": [
+    160,
+    2.5000000000000018,
+    2.500000000000001
+   ],
+   "area": 94.24777960769383,
+   "feature_id": 288,
+   "feature": "END_AXIAL_M6"
+  },
+  {
+   "id": 321,
+   "type": "cone",
+   "origin": [
+    146.49784845,
+    8.866415904326812e-16,
+    0
+   ],
+   "axis": [
+    -1,
+    6.12323399573675e-17,
+    0
+   ],
+   "half_angle_deg": -58.99999995906283,
+   "box_min": [
+    146.49784845,
+    -2.5,
+    -2.500000000000001
+   ],
+   "box_max": [
+    148,
+    2.5000000000000018,
+    3.061616997868384e-16
+   ],
+   "area": 11.453396599055122,
+   "feature_id": 288,
+   "feature": "END_AXIAL_M6"
+  },
+  {
+   "id": 323,
+   "type": "cylinder",
+   "origin": [
+    161.7251075775,
+    -4.5759117081327e-17,
+    0
+   ],
+   "axis": [
+    -1,
+    6.12323399573675e-17,
+    0
+   ],
+   "radius": 2.500000000000001,
+   "box_min": [
+    148,
+    -2.500000000000001,
+    -2.500000000000001
+   ],
+   "box_max": [
+    160,
+    2.5000000000000018,
+    3.061616997868384e-16
+   ],
+   "area": 94.24777960769383,
+   "feature_id": 288,
+   "feature": "END_AXIAL_M6"
+  },
+  {
+   "id": 358,
+   "type": "plane",
+   "origin": [
+    0,
+    0,
+    5
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "box_min": [
+    127.49479018324348,
+    -2.5,
+    5
+   ],
+   "box_max": [
+    152.50520981675655,
+    2.5,
+    5
+   ],
+   "area": 119.63495408493638,
+   "feature_id": 355,
+   "feature": "RIGHT_KEYWAY"
+  },
+  {
+   "id": 368,
+   "type": "cylinder",
+   "origin": [
+    150,
+    3.7938060232137755e-31,
+    5
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "radius": 2.5,
+   "box_min": [
+    150,
+    -2.5,
+    5
+   ],
+   "box_max": [
+    152.5,
+    2.5,
+    8.00000030268948
+   ],
+   "area": 21.99875331718498,
+   "feature_id": 355,
+   "feature": "RIGHT_KEYWAY"
+  },
+  {
+   "id": 370,
+   "type": "plane",
+   "origin": [
+    150,
+    2.5,
+    5
+   ],
+   "axis": [
+    0,
+    1,
+    0
+   ],
+   "box_min": [
+    130,
+    2.5,
+    5
+   ],
+   "box_max": [
+    150,
+    2.5,
+    7.59934207678535
+   ],
+   "area": 51.986841535706674,
+   "feature_id": 355,
+   "feature": "RIGHT_KEYWAY"
+  },
+  {
+   "id": 372,
+   "type": "cylinder",
+   "origin": [
+    130,
+    0,
+    5
+   ],
+   "axis": [
+    0,
+    0,
+    1
+   ],
+   "radius": 2.5,
+   "box_min": [
+    127.5,
+    -2.5,
+    5
+   ],
+   "box_max": [
+    130,
+    2.5,
+    8.00000132112088
+   ],
+   "area": 21.998752837623464,
+   "feature_id": 355,
+   "feature": "RIGHT_KEYWAY"
+  },
+  {
+   "id": 374,
+   "type": "plane",
+   "origin": [
+    130,
+    -2.5,
+    5
+   ],
+   "axis": [
+    0,
+    -1,
+    0
+   ],
+   "box_min": [
+    130,
+    -2.5,
+    5
+   ],
+   "box_max": [
+    150,
+    -2.5,
+    7.599342076785346
+   ],
+   "area": 51.98684153570665,
+   "feature_id": 355,
+   "feature": "RIGHT_KEYWAY"
+  }
+ ],
+ "dims": [
+  {
+   "id": 2,
+   "feature_id": 40,
+   "symbol": "d2",
+   "value": 0,
+   "type": -1
+  },
+  {
+   "id": 3,
+   "feature_id": 40,
+   "symbol": "d3",
+   "value": 0,
+   "type": -1
+  },
+  {
+   "id": 4,
+   "feature_id": 40,
+   "symbol": "SHAFT_REVOLVE_DIA1",
+   "value": 20,
+   "type": 4
+  },
+  {
+   "id": 5,
+   "feature_id": 40,
+   "symbol": "SHAFT_REVOLVE_POS1",
+   "value": 20,
+   "type": 9
+  },
+  {
+   "id": 6,
+   "feature_id": 40,
+   "symbol": "SHAFT_REVOLVE_DIA2",
+   "value": 21.6,
+   "type": 4
+  },
+  {
+   "id": 7,
+   "feature_id": 40,
+   "symbol": "SHAFT_REVOLVE_POS2",
+   "value": 120,
+   "type": 9
+  },
+  {
+   "id": 8,
+   "feature_id": 40,
+   "symbol": "SHAFT_REVOLVE_DIA3",
+   "value": 16,
+   "type": 4
+  },
+  {
+   "id": 9,
+   "feature_id": 40,
+   "symbol": "SHAFT_REVOLVE_POS3",
+   "value": 160,
+   "type": 9
+  },
+  {
+   "id": 1,
+   "feature_id": 40,
+   "symbol": "d1",
+   "value": 360,
+   "type": 21
+  },
+  {
+   "id": 10,
+   "feature_id": 115,
+   "symbol": "d10",
+   "value": 70,
+   "type": 9
+  },
+  {
+   "id": 13,
+   "feature_id": 117,
+   "symbol": "d13",
+   "value": 0,
+   "type": -1
+  },
+  {
+   "id": 14,
+   "feature_id": 117,
+   "symbol": "d14",
+   "value": 0,
+   "type": -1
+  },
+  {
+   "id": 15,
+   "feature_id": 117,
+   "symbol": "HEX_BODY_AF",
+   "value": 24.00000000006363,
+   "type": 9
+  },
+  {
+   "id": 16,
+   "feature_id": 117,
+   "symbol": "d16",
+   "value": 13.85640646,
+   "type": 9
+  },
+  {
+   "id": 17,
+   "feature_id": 117,
+   "symbol": "d17",
+   "value": 24,
+   "type": 9
+  },
+  {
+   "id": 18,
+   "feature_id": 117,
+   "symbol": "d18",
+   "value": 120,
+   "type": 21
+  },
+  {
+   "id": 19,
+   "feature_id": 117,
+   "symbol": "d19",
+   "value": 6.92820323,
+   "type": 9
+  },
+  {
+   "id": 12,
+   "feature_id": 117,
+   "symbol": "d12",
+   "value": 100,
+   "type": 9
+  },
+  {
+   "id": 11,
+   "feature_id": 117,
+   "symbol": "d11",
+   "value": 40.72,
+   "type": 9
+  },
+  {
+   "id": 22,
+   "feature_id": 158,
+   "symbol": "d22",
+   "value": 0,
+   "type": -1
+  },
+  {
+   "id": 23,
+   "feature_id": 158,
+   "symbol": "d23",
+   "value": 0,
+   "type": -1
+  },
+  {
+   "id": 24,
+   "feature_id": 158,
+   "symbol": "RADIAL_M5_A_DIA",
+   "value": 4.2,
+   "type": 4
+  },
+  {
+   "id": 25,
+   "feature_id": 158,
+   "symbol": "RADIAL_M5_A_POS",
+   "value": 40,
+   "type": 9
+  },
+  {
+   "id": 26,
+   "feature_id": 158,
+   "symbol": "d26",
+   "value": 12.2618073,
+   "type": 9
+  },
+  {
+   "id": 27,
+   "feature_id": 158,
+   "symbol": "d27",
+   "value": 11,
+   "type": 9
+  },
+  {
+   "id": 28,
+   "feature_id": 158,
+   "symbol": "d28",
+   "value": 13,
+   "type": 9
+  },
+  {
+   "id": 21,
+   "feature_id": 158,
+   "symbol": "d21",
+   "value": 360,
+   "type": 21
+  },
+  {
+   "id": 38,
+   "feature_id": 223,
+   "symbol": "d38",
+   "value": 0,
+   "type": -1
+  },
+  {
+   "id": 39,
+   "feature_id": 223,
+   "symbol": "d39",
+   "value": 0,
+   "type": -1
+  },
+  {
+   "id": 40,
+   "feature_id": 223,
+   "symbol": "RADIAL_M5_B_DIA",
+   "value": 4.19999999999998,
+   "type": 4
+  },
+  {
+   "id": 41,
+   "feature_id": 223,
+   "symbol": "RADIAL_M5_B_POS",
+   "value": 40,
+   "type": 9
+  },
+  {
+   "id": 42,
+   "feature_id": 223,
+   "symbol": "d42",
+   "value": 12.2618073,
+   "type": 9
+  },
+  {
+   "id": 43,
+   "feature_id": 223,
+   "symbol": "d43",
+   "value": 11,
+   "type": 9
+  },
+  {
+   "id": 44,
+   "feature_id": 223,
+   "symbol": "d44",
+   "value": 13,
+   "type": 9
+  },
+  {
+   "id": 37,
+   "feature_id": 223,
+   "symbol": "d37",
+   "value": 360,
+   "type": 21
+  },
+  {
+   "id": 54,
+   "feature_id": 288,
+   "symbol": "d54",
+   "value": 0,
+   "type": -1
+  },
+  {
+   "id": 55,
+   "feature_id": 288,
+   "symbol": "d55",
+   "value": 0,
+   "type": -1
+  },
+  {
+   "id": 56,
+   "feature_id": 288,
+   "symbol": "END_AXIAL_M6_DIA",
+   "value": 5,
+   "type": 4
+  },
+  {
+   "id": 57,
+   "feature_id": 288,
+   "symbol": "d57",
+   "value": 14.50215155,
+   "type": 9
+  },
+  {
+   "id": 58,
+   "feature_id": 288,
+   "symbol": "d58",
+   "value": 13,
+   "type": 9
+  },
+  {
+   "id": 59,
+   "feature_id": 288,
+   "symbol": "d59",
+   "value": 161,
+   "type": 9
+  },
+  {
+   "id": 53,
+   "feature_id": 288,
+   "symbol": "d53",
+   "value": 360,
+   "type": 21
+  },
+  {
+   "id": 67,
+   "feature_id": 353,
+   "symbol": "d67",
+   "value": 7,
+   "type": 9
+  },
+  {
+   "id": 70,
+   "feature_id": 355,
+   "symbol": "d70",
+   "value": 0,
+   "type": -1
+  },
+  {
+   "id": 71,
+   "feature_id": 355,
+   "symbol": "d71",
+   "value": 0,
+   "type": -1
+  },
+  {
+   "id": 72,
+   "feature_id": 355,
+   "symbol": "RIGHT_KEYWAY_W",
+   "value": 5,
+   "type": 9
+  },
+  {
+   "id": 73,
+   "feature_id": 355,
+   "symbol": "d73",
+   "value": 130,
+   "type": 9
+  },
+  {
+   "id": 74,
+   "feature_id": 355,
+   "symbol": "d74",
+   "value": 150,
+   "type": 9
+  },
+  {
+   "id": 69,
+   "feature_id": 355,
+   "symbol": "d69",
+   "value": 4,
+   "type": 9
+  },
+  {
+   "id": 68,
+   "feature_id": 355,
+   "symbol": "d68",
+   "value": 41.04,
+   "type": 9
+  }
+ ]
+}

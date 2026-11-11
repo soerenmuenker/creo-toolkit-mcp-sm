@@ -118,6 +118,7 @@ class Ambiguity(_Base):
     feature_ids: list[str] = Field(default_factory=list)
     question: str
     assumption: str
+    resolution: str | None = Field(None, description="Decision taken (by the user or AI), if any; None = assumption still open")
 
 
 class Check(_Base):

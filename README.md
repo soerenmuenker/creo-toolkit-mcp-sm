@@ -73,18 +73,47 @@ By default every sketch carries named design-intent dimensions: step diameters a
 | `creo_status` | Is Creo running with creo_bridge started? Lists bridge commands |
 | `customer_json_to_plan` | Customer feature-list JSON → Model Plan (saved to `work/`), with checks and ambiguities |
 | `check_model_plan` | Validate a plan file or inline JSON and show the bridge steps and expected volume/bbox |
-| `build_model_plan` | Build in Creo and verify; returns named dimensions and relations; `close_after` for test builds |
+| `build_model_plan` | Build in Creo, then verify the real geometry (see below); returns named dimensions, relations, failed checks; `close_after` for test builds |
+| `verify_part` | Re-verify an existing part against a plan, e.g. after manual edits |
+| `edit_model_plan` | Change feature fields and record ambiguity decisions; validates before saving |
+| `snapshot_view` | JPEG of the part (default or saved view), datum planes hidden, so the AI can look at it |
 | `list_features`, `measure_part`, `close_part` | Inspect and clean up |
 | `bridge_command` | Any raw bridge command (advanced) |
 | `get_model_plan_schema` | JSON Schema of the Model Plan (also resource `creo://schemas/model-plan`) |
 
 The server writes files only inside the project root (`CREO_MCP_SM_ROOT`, default: the current directory).
 
+The `rebuild_part` prompt runs the whole loop:
+1. Convert the input.
+2. Show the user the ambiguities and apply their decisions.
+3. Build and verify.
+4. Repair the plan and rebuild, at most 3 times.
+5. Look at the snapshot.
+6. Report.
+
+### Verification
+
+`creo_mcp_sm/verify.py` checks the finished solid's actual surfaces (`geometry.surfaces`) against every plan feature. It doesn't rely on how the builder made them:
+
+| Feature | Checks |
+|---|---|
+| Stepped revolve | Each diameter is a cylinder on the axis covering its range; shoulders and end faces are planes at the right positions |
+| Polygon extrude | Every flat at AF/2 with the right orientation and length |
+| Hole | Bore diameter on the hole axis, ending at the drill depth; 118° cone with its apex at the right depth |
+| Slot | Both side walls, the floor at depth, the rounded ends |
+
+- Every named dimension is compared with its plan value. The volume and bounding-box checks are included too.
+- Every check carries the source ids of the customer features.
+- Results go to `work/<part>_verification.md` and `.json`.
+- Surface definitions are compared at 1e-4 mm. Creo's surface extents are approximate, so ranges use 0.05 mm.
+- Offline tests use real surfaces recorded from Creo for the synthetic sample shaft (`tests/fixtures/sample_shaft_creo.json`).
+
 ### creo-bridge commands
 
 | Group | Commands |
 |---|---|
-| bridge, session | `bridge.ping`, `session.config` (get/set config options), `view.fit` |
+| bridge, session | `bridge.ping`, `session.config` (get/set config options), `view.fit`, `view.snapshot` |
+| geometry | `geometry.surfaces` (type, axis, radius/angle, extents, area, owning feature of every solid surface) |
 | part | `part.create`, `part.close`, `part.measure`, `part.features`, `part.relations` |
 | datum | `datum.offset_plane`, `datum.plane_info` |
 | feature | `feature.extrude`, `feature.revolve`, `feature.cosmetic_thread`, `feature.status`, `feature.delete` |

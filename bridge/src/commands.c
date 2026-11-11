@@ -11,6 +11,7 @@
 #include "ProToolkit.h"
 #include "ProMdl.h"
 #include "ProSecdimType.h"
+#include "ProSurfacedata.h"
 
 #include "commands.h"
 #include "model_ops.h"
@@ -252,7 +253,7 @@ static const char *COMMAND_NAMES[] = {
     "datum.offset_plane", "datum.plane_info",
     "feature.extrude", "feature.revolve", "feature.status", "feature.delete",
     "feature.cosmetic_thread", "dimension.list", "dimension.set", "part.relations",
-    "view.fit", "session.config", "feature.dump_tree", NULL };
+    "view.fit", "session.config", "feature.dump_tree", "geometry.surfaces", "view.snapshot", NULL };
 
 static int cmd_ping(const cJSON *p, cJSON *r, cmd_err *e)
 {
@@ -411,6 +412,62 @@ static int cmd_dump_tree(const cJSON *p, cJSON *r, cmd_err *e)
     return 1;
 }
 
+static const char *srf_type_name(int t)
+{
+    switch (t) {
+    case PRO_SRF_PLANE: return "plane";
+    case PRO_SRF_CYL:   return "cylinder";
+    case PRO_SRF_CONE:  return "cone";
+    case PRO_SRF_TORUS: return "torus";
+    default:            return "other";
+    }
+}
+
+static void surface_json_cb(const mo_surface_info *s, void *data)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "id", s->id);
+    cJSON_AddStringToObject(o, "type", srf_type_name(s->type));
+    cJSON_AddItemToObject(o, "origin", vec3_json(s->origin));
+    cJSON_AddItemToObject(o, "axis", vec3_json(s->axis));
+    if (s->type == PRO_SRF_CYL || s->type == PRO_SRF_TORUS) cJSON_AddNumberToObject(o, "radius", s->radius);
+    if (s->type == PRO_SRF_CONE) cJSON_AddNumberToObject(o, "half_angle_deg", s->alpha * 180.0 / 3.14159265358979323846);
+    if (s->type == PRO_SRF_TORUS) cJSON_AddNumberToObject(o, "minor_radius", s->alpha);
+    cJSON_AddItemToObject(o, "box_min", vec3_json(s->xyz_min));
+    cJSON_AddItemToObject(o, "box_max", vec3_json(s->xyz_max));
+    cJSON_AddNumberToObject(o, "area", s->area);
+    cJSON_AddNumberToObject(o, "feature_id", s->feat_id);
+    cJSON_AddStringToObject(o, "feature", s->feat_name);
+    cJSON_AddItemToArray((cJSON *)data, o);
+}
+
+static int cmd_surfaces(const cJSON *p, cJSON *r, cmd_err *e)
+{
+    ProMdl part; ProError err;
+    if (!resolve_part(p, &part, e)) return 0;
+    err = mo_visit_surfaces(part, surface_json_cb, cJSON_AddArrayToObject(r, "surfaces"));
+    if (err != PRO_TK_NO_ERROR) return pro_fail(e, err, "surfaces");
+    return 1;
+}
+
+/* JPEG of the part window; default %TEMP%\creo_bridge_<part>.jpg */
+static int cmd_snapshot(const cJSON *p, cJSON *r, cmd_err *e)
+{
+    ProMdl part; ProError err; char path[600];
+    double w = 8, h = 6, dpi = 100;
+    const char *view = get_str(p, "view", NULL), *out = get_str(p, "path", NULL), *td = getenv("TEMP");
+    if (!resolve_part(p, &part, e)) return 0;
+    get_num(p, "width_in", &w, 0, e);
+    get_num(p, "height_in", &h, 0, e);
+    get_num(p, "dpi", &dpi, 0, e);
+    if (out) snprintf(path, sizeof path, "%s", out);
+    else snprintf(path, sizeof path, "%s\\creo_bridge_%s%s%s.jpg", td ? td : ".",
+                  get_str(p, "part", "current"), view ? "_" : "", view ? view : "");
+    if ((err = mo_snapshot(part, view, path, w, h, (int)dpi)) != PRO_TK_NO_ERROR) return pro_fail(e, err, "snapshot");
+    cJSON_AddStringToObject(r, "path", path);
+    return 1;
+}
+
 static int cmd_dimension_list(const cJSON *p, cJSON *r, cmd_err *e)
 {
     ProMdl part; double fid = -1; ProError err;
@@ -529,6 +586,8 @@ static const struct { const char *name; cmd_fn fn; } COMMANDS[] = {
     { "view.fit", cmd_view_fit },
     { "session.config", cmd_config },
     { "feature.dump_tree", cmd_dump_tree },
+    { "geometry.surfaces", cmd_surfaces },
+    { "view.snapshot", cmd_snapshot },
 };
 
 /* ------------------------------------------------------------------------ */

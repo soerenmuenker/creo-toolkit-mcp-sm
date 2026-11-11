@@ -184,6 +184,29 @@ ProError mo_dim_set(ProMdl part, const char *symbol, const double *value,
 typedef void (*mo_line_cb)(const char *line, void *data);
 ProError mo_relations(ProMdl part, int set, const char **lines, int n, mo_line_cb cb, void *data);
 
+/* ---- geometry queries ----------------------------------------------- */
+
+typedef struct {
+    int id;
+    int type;                   /* ProSrftype (PRO_SRF_PLANE, PRO_SRF_CYL, ...) */
+    double origin[3];
+    double axis[3];             /* plane normal (e3) or cylinder/cone axis, unit */
+    double radius;              /* cylinder; torus: major radius */
+    double alpha;               /* cone half angle (rad); torus: minor radius */
+    double xyz_min[3], xyz_max[3];   /* approximate extents (Creo) */
+    double area;
+    int feat_id;
+    char feat_name[32];
+} mo_surface_info;
+
+typedef void (*mo_surface_cb)(const mo_surface_info *s, void *data);
+/* Visits every surface of the solid (the real B-rep, after all features). */
+ProError mo_visit_surfaces(ProMdl part, mo_surface_cb cb, void *data);
+
+/* JPEG of the part's window. view: saved view name (e.g. "FRONT") or NULL for the
+ * default orientation; size in inches at dpi (100..600). */
+ProError mo_snapshot(ProMdl part, const char *view, const char *path, double w_in, double h_in, int dpi);
+
 /* ---- session -------------------------------------------------------- */
 
 /* Default orientation + refit in the part's window. */

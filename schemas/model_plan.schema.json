@@ -21,6 +21,19 @@
         "assumption": {
           "title": "Assumption",
           "type": "string"
+        },
+        "resolution": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Decision taken (by the user or AI), if any; None = assumption still open",
+          "title": "Resolution"
         }
       },
       "required": [

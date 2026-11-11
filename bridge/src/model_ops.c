@@ -1482,3 +1482,97 @@ ProError mo_config_set(const char *name, const char *value)
     if ((err = ProConfigoptSet(wn, wv)) != PRO_TK_NO_ERROR) FAIL(err, "cannot set config option '%s'", name);
     return PRO_TK_NO_ERROR;
 }
+
+/* ------------------------------------------------------------------------ */
+/* Geometry queries                                                         */
+/* ------------------------------------------------------------------------ */
+
+typedef struct { ProMdl part; mo_surface_cb cb; void *data; } srf_visit_ctx;
+
+static ProError surface_info_cb(ProSurface s, ProError status, ProAppData app)
+{
+    srf_visit_ctx *c = (srf_visit_ctx *)app;
+    ProGeomitemdata *gd = NULL;
+    ProGeomitem item;
+    ProFeature f;
+    mo_surface_info si;
+    int j;
+
+    memset(&si, 0, sizeof si);
+    si.feat_id = -1;
+    ProSurfaceIdGet(s, &si.id);
+    ProSurfaceAreaEval(s, &si.area);
+    if (ProSurfaceToGeomitem((ProSolid)c->part, s, &item) == PRO_TK_NO_ERROR &&
+        ProGeomitemFeatureGet(&item, &f) == PRO_TK_NO_ERROR) {
+        ProName w;
+        si.feat_id = f.id;
+        if (ProModelitemNameGet((ProModelitem *)&f, w) == PRO_TK_NO_ERROR) ProWstringToString(si.feat_name, w);
+    }
+    if (ProSurfaceDataGet(s, &gd) == PRO_TK_NO_ERROR && gd) {
+        ProSurfacedata *sd = gd->data.p_surface_data;
+        si.type = (int)sd->type;
+        for (j = 0; j < 3; j++) { si.xyz_min[j] = sd->xyz_min[j]; si.xyz_max[j] = sd->xyz_max[j]; }
+        switch (sd->type) {
+        case PRO_SRF_PLANE:
+            for (j = 0; j < 3; j++) { si.origin[j] = sd->srf_shape.plane.origin[j]; si.axis[j] = sd->srf_shape.plane.e3[j]; }
+            break;
+        case PRO_SRF_CYL:
+            for (j = 0; j < 3; j++) { si.origin[j] = sd->srf_shape.cylinder.origin[j]; si.axis[j] = sd->srf_shape.cylinder.e3[j]; }
+            si.radius = sd->srf_shape.cylinder.radius;
+            break;
+        case PRO_SRF_CONE:
+            for (j = 0; j < 3; j++) { si.origin[j] = sd->srf_shape.cone.origin[j]; si.axis[j] = sd->srf_shape.cone.e3[j]; }
+            si.alpha = sd->srf_shape.cone.alpha;
+            break;
+        case PRO_SRF_TORUS:
+            for (j = 0; j < 3; j++) { si.origin[j] = sd->srf_shape.torus.origin[j]; si.axis[j] = sd->srf_shape.torus.e3[j]; }
+            si.radius = sd->srf_shape.torus.radius1;
+            si.alpha = sd->srf_shape.torus.radius2;
+            break;
+        default:
+            break;
+        }
+        unit3(si.axis);
+        ProGeomitemdataFree(&gd);
+    }
+    c->cb(&si, c->data);
+    return PRO_TK_NO_ERROR;
+}
+
+ProError mo_visit_surfaces(ProMdl part, mo_surface_cb cb, void *data)
+{
+    srf_visit_ctx c;
+    ProError err;
+    mo_last_error[0] = 0;
+    c.part = part; c.cb = cb; c.data = data;
+    if ((err = ProSolidRegenerate((ProSolid)part, PRO_REGEN_NO_FLAGS)) != PRO_TK_NO_ERROR) FAIL(err, "regenerate");
+    err = ProSolidSurfaceVisit((ProSolid)part, surface_info_cb, NULL, (ProAppData)&c);
+    if (err != PRO_TK_NO_ERROR && err != PRO_TK_E_NOT_FOUND) FAIL(err, "visit surfaces");
+    return PRO_TK_NO_ERROR;
+}
+
+ProError mo_snapshot(ProMdl part, const char *view, const char *path, double w_in, double h_in, int dpi)
+{
+    int win_id;
+    ProPath wpath;
+    ProError err;
+    ProDotsPerInch d = dpi >= 600 ? PRORASTERDPI_600 : dpi >= 500 ? PRORASTERDPI_500 : dpi >= 400 ? PRORASTERDPI_400 :
+                       dpi >= 300 ? PRORASTERDPI_300 : dpi >= 200 ? PRORASTERDPI_200 : PRORASTERDPI_100;
+    mo_last_error[0] = 0;
+    if ((err = ProMdlWindowGet(part, &win_id)) != PRO_TK_NO_ERROR) FAIL(err, "part has no window");
+    ProWindowActivate(win_id);
+    if (view && *view) {
+        ProLine wv;
+        ProView v;
+        ProStringToWstring(wv, (char *)view);
+        if ((err = ProViewRetrieve(part, wv, &v)) != PRO_TK_NO_ERROR) FAIL(err, "no saved view '%s'", view);
+    } else {
+        ProViewReset(part, NULL);
+    }
+    ProWindowRefit(win_id);
+    ProWindowRepaint(win_id);
+    ProStringToWstring(wpath, (char *)path);
+    if ((err = ProRasterFileWrite(win_id, PRORASTERDEPTH_24, w_in, h_in, d, PRORASTERTYPE_JPEG, wpath)) != PRO_TK_NO_ERROR)
+        FAIL(err, "raster export to %s", path);
+    return PRO_TK_NO_ERROR;
+}

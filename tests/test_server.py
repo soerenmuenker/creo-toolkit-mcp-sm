@@ -1,4 +1,4 @@
-"""creo-mcp-sm MCP server, tested in-process (no Creo needed)."""
+﻿"""creo-mcp-sm MCP server, tested in-process (no Creo needed)."""
 import asyncio
 import json
 import shutil
@@ -42,7 +42,7 @@ def test_tools_listed():
     names = asyncio.run(go())
     assert {"creo_status", "customer_json_to_plan", "check_model_plan", "build_model_plan",
             "list_features", "measure_part", "close_part", "bridge_command",
-            "get_model_plan_schema"} <= names
+            "get_model_plan_schema", "verify_part", "edit_model_plan", "snapshot_view"} <= names
 
 
 def test_convert_then_check(root):
@@ -75,3 +75,33 @@ def test_refuses_writing_outside_root(root):
 def test_status_without_bridge(root):
     res = call("creo_status")
     assert res.is_error and "no creo-bridge listening" in res.content[0].text
+
+
+def test_edit_model_plan(root):
+    payload(call("customer_json_to_plan", {"input_path": "shaft.json"}))
+    plan = json.loads((root / "work" / "shaft_model_plan.json").read_text(encoding="utf-8"))
+    slot = next(f for f in plan["features"] if f["type"] == "slot_cut")
+    amb = plan["ambiguities"][0]["id"]
+    out = payload(call("edit_model_plan", {"plan_path": "work/shaft_model_plan.json", "feature_id": slot["id"],
+                                           "changes": {"ends": "square"}, "ambiguity_id": amb,
+                                           "resolution": "user: square ends"}))
+    assert out["feature"]["ends"] == "square" and amb not in out["open_ambiguities"]
+    saved = json.loads((root / "work" / "shaft_model_plan.json").read_text(encoding="utf-8"))
+    assert next(f for f in saved["features"] if f["id"] == slot["id"])["ends"] == "square"
+
+    res = call("edit_model_plan", {"plan_path": "work/shaft_model_plan.json", "feature_id": slot["id"],
+                                   "changes": {"width": -1}})
+    assert res.is_error and "invalid" in res.content[0].text
+    res = call("edit_model_plan", {"plan_path": "work/shaft_model_plan.json", "feature_id": "nope", "changes": {}})
+    assert res.is_error and "no feature" in res.content[0].text
+
+
+def test_rebuild_prompt():
+    async def go():
+        async with Client(mcp) as c:
+            names = [p.name for p in (await c.list_prompts()).prompts]
+            text = (await c.get_prompt("rebuild_part", {"input_path": "input/x.json"})).messages[0].content.text
+            return names, text
+    names, text = asyncio.run(go())
+    assert "rebuild_part" in names
+    assert "input/x.json" in text and "build_model_plan" in text and "edit_model_plan" in text

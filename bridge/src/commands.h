@@ -28,7 +28,7 @@
 
 #include <stddef.h>
 
-#define BRIDGE_VERSION "0.2.0"
+#define BRIDGE_VERSION "0.3.0"
 
 /* Runs on Creo's main thread; writes a single-line JSON reply into resp. */
 void commands_handle(const char *req, char *resp, size_t cap);
