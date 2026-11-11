@@ -128,6 +128,9 @@ class Step:
     cmd: str
     params: dict[str, Any]
     label: str
+    name_dims: list[tuple[float, str]] = field(default_factory=list)   # (value, symbol) to rename
+    fallback: dict[str, Any] | None = None    # {"pre": [Step], "params": {...}} if the step fails
+    optional: bool = False                    # failure is reported but does not stop the build
 
 
 @dataclass
@@ -144,6 +147,7 @@ class Expected:
 
 
 HELPER_OFFSETS = (-10.0, -17.3, -31.7)   # candidate offsets for a helper reference plane
+DIM_DEC_PLACES = 8                        # autodim rounds sketch dims to default_dec_places
 REF_ORDER = ("RIGHT", "TOP", "FRONT")     # same preference order as the bridge's defaults
 
 
@@ -154,31 +158,92 @@ def _sketch_points(ents: list[dict]):
                 yield e[k]
 
 
+def dim_symbol(feature_name: str, suffix: str) -> str:
+    """Dimension symbol <feature>_<suffix>, max 31 chars."""
+    return f"{feature_name[:31 - len(suffix) - 1]}_{suffix}"
+
+
 class Translator:
-    def __init__(self, plan: ModelPlan):
+    """Plan -> bridge steps.
+
+    dimensioned=True (default): sketches carry explicit dimensions that follow the
+    design intent (step diameters, shoulder positions, hole diameter and position,
+    across-flats, slot width); autodim adds the rest, with default_dec_places raised
+    so no value is rounded. Each such step keeps a rigid-solve fallback.
+    dimensioned=False: rigid sketches only (no feature dimensions)."""
+
+    def __init__(self, plan: ModelPlan, dimensioned: bool = True):
         self.plan = plan
+        self.dimensioned = dimensioned
         self.steps: list[Step] = []
         self.expected = Expected()
         self.revolve: SteppedRevolve | None = None
         # every plane usable as sketch plane/reference: name -> (unit normal, signed distance from origin)
         self.planes: dict[str, tuple[Vec, float]] = {n: (v(nv), 0.0) for n, nv in DEFAULT_PLANES.items()}
+        self.relations: list[tuple[str, str]] = []      # (driven symbol, driving symbol)
+        self._mirror_of: dict[str, tuple[int, Vec, Vec]] = {}   # feature id -> (pair index, point, normal)
+        self._mirror_pos: dict[int, list[str]] = {}               # pair index -> POS dim symbols
+        for k, di in enumerate(plan.design_intent):
+            if di.kind == "mirror_pair":
+                for fid in di.feature_ids:
+                    self._mirror_of[fid] = (k, v(di.plane_point), unit(di.plane_normal))
 
-    def _datum(self, feature_id: str, ref: str, distance: float, name: str, label: str) -> None:
+    def _datum_step(self, feature_id: str, ref: str, distance: float, name: str, label: str,
+                    optional: bool = False) -> Step:
         n, d0 = self.planes[ref]
         self.planes[name] = (n, d0 + distance)
-        self.steps.append(Step(feature_id, "datum.offset_plane",
-                               {"ref": ref, "distance": distance, "name": name}, label))
+        return Step(feature_id, "datum.offset_plane", {"ref": ref, "distance": distance, "name": name},
+                    label, optional=optional)
 
-    def _sketch(self, feature_id: str, feature_name: str, plane: str, ents: list[dict]) -> dict:
-        """Sketch dict with explicit references.
+    def _datum(self, feature_id: str, ref: str, distance: float, name: str, label: str) -> None:
+        self.steps.append(self._datum_step(feature_id, ref, distance, name, label))
+
+    def _plane_at(self, feature_id: str, point: Vec, normal: Vec, name: str) -> str:
+        """Name of a plane through point with the given normal; creates a datum if none exists."""
+        for pname, (n, d) in self.planes.items():
+            if abs(abs(dot(n, normal)) - 1) < 1e-9 and abs(dot(n, point) - d) < 1e-6:
+                return pname
+        ref, _ = plane_normal_to(normal)
+        self._datum(feature_id, ref, dot(point, DEFAULT_PLANES[ref]), name, f"datum {name} (mirror plane)")
+        return name
+
+    def _sketched(self, f, cmd: str, params: dict, label: str, plane: str, ents: list[dict],
+                  dims: list[dict] | None = None, name_dims: list[tuple[float, str]] | None = None,
+                  ref0: str | None = None) -> None:
+        """Appends a sketched-feature step (dimensioned with rigid fallback, or rigid)."""
+        rigid, pre = self._sketch(f.id, f.name, plane, ents, ref0)
+        if not (self.dimensioned and dims):
+            self.steps += pre
+            self.steps.append(Step(f.id, cmd, dict(params, sketch=rigid), label))
+            return
+        dimmed = {"plane": plane, "refs": self._base_refs(f.id, plane, ref0), "entities": ents,
+                  "solve_mode": "autodim", "dec_places": DIM_DEC_PLACES, "dims": dims}
+        self.steps.append(Step(f.id, cmd, dict(params, sketch=dimmed), label, name_dims=name_dims or [],
+                               fallback={"pre": pre, "params": dict(params, sketch=rigid)}))
+
+    def _base_refs(self, feature_id: str, plane: str, ref0: str | None = None) -> list[str]:
+        n, _ = self.planes[plane]
+        refs = [r for r in REF_ORDER if r != plane and abs(dot(self.planes[r][0], n)) < 1e-9][:2]
+        if len(refs) < 2:
+            raise PlanError(f"{feature_id}: sketch plane {plane} has fewer than two default reference planes")
+        if ref0:
+            n0 = self.planes[ref0][0]
+            other = [r for r in refs if abs(abs(dot(self.planes[r][0], n0)) - 1) > 1e-9]
+            if abs(dot(n0, n)) > 1e-9 or not other:
+                raise PlanError(f"{feature_id}: {ref0} cannot be a sketch reference on {plane}")
+            refs = [ref0, other[0]]
+        return refs
+
+    def _sketch(self, feature_id: str, feature_name: str, plane: str, ents: list[dict],
+                ref0: str | None = None) -> tuple[dict, list[Step]]:
+        """Rigid sketch dict with explicit references, plus the steps it needs first.
 
         Rigid solving puts the sketch csys where the two references cross; that point
         must not coincide with sketch geometry (found empirically in Creo 13). If it
         does, a helper datum plane parallel to the first reference is added."""
+        refs = self._base_refs(feature_id, plane, ref0)
         n, d = self.planes[plane]
-        refs = [r for r in REF_ORDER if r != plane and abs(dot(self.planes[r][0], n)) < 1e-9][:2]
-        if len(refs) < 2:
-            raise PlanError(f"{feature_id}: sketch plane {plane} has fewer than two default reference planes")
+        pre: list[Step] = []
 
         def crossing(r0: str, r1: str) -> Vec:
             # point on the sketch plane that lies on both reference planes
@@ -195,13 +260,13 @@ class Translator:
             for off in HELPER_OFFSETS:
                 n0, d0 = self.planes[refs[0]]
                 if not clashes(add(crossing(refs[0], refs[1]), mul(n0, off))):
-                    self._datum(feature_id, refs[0], off, helper,
-                                f"helper datum {helper} (sketch reference off the geometry)")
+                    pre.append(self._datum_step(feature_id, refs[0], off, helper,
+                                                f"helper datum {helper} (sketch reference off the geometry)"))
                     refs = [helper, refs[1]]
                     break
             else:
                 raise PlanError(f"{feature_id}: no clear position for the sketch csys")
-        return {"plane": plane, "refs": refs, "entities": ents}
+        return {"plane": plane, "refs": refs, "entities": ents}, pre
 
     def run(self) -> tuple[list[Step], Expected]:
         for f in self.plan.features:
@@ -209,6 +274,11 @@ class Translator:
             if handler is None:
                 raise PlanError(f"feature type '{f.type}' not supported by the builder")
             handler(f)
+        if self.dimensioned:
+            # mirror pair: the second hole's distance from the mirror plane follows the first
+            for syms in self._mirror_pos.values():
+                if len(syms) == 2:
+                    self.relations.append((syms[1], syms[0]))
         return self.steps, self.expected
 
     # ---- stepped revolve ---------------------------------------------
@@ -229,10 +299,35 @@ class Translator:
             pts += [P(s.start, s.radius), P(s.end, s.radius)]
         pts.append(P(segs[-1].end, 0.0))
         ents = [centerline(P(segs[0].start, 0.0), P(segs[-1].end, 0.0))] + polyline(pts)
-        sketch = self._sketch(f.id, f.name, plane, ents)
-        self.steps.append(Step(f.id, "feature.revolve",
-                               {"name": f.name, "angle": 360.0, "sketch": sketch},
-                               f"revolve {f.name} on {plane}"))
+
+        # Design-intent dims: every step diameter, every shoulder from the start face
+        def along(e) -> tuple[float, float]:
+            return dot(sub(v(e["p1"]), o), ax), dot(sub(v(e["p2"]), o), ax)
+
+        def radial_of(p) -> float:
+            return dot(sub(v(p), o), radial)
+
+        dims, names = [], []
+        start_face = next(i for i, e in enumerate(ents) if e["type"] == "line"
+                          and all(abs(t - segs[0].start) < 1e-9 for t in along(e)))
+        nd = npos = 0
+        for i, e in enumerate(ents):
+            if e["type"] != "line":
+                continue
+            t1, t2 = along(e)
+            r1, r2 = radial_of(e["p1"]), radial_of(e["p2"])
+            if abs(r1 - r2) < 1e-9 and r1 > 1e-9:            # cylinder step
+                nd += 1
+                dims.append({"type": "line_line", "refs": [{"ent": i}, {"ent": 0}], "diameter": True,
+                             "place": rnd(add(P((t1 + t2) / 2, 0), mul(radial, r1 + 5)))})
+                names.append((2 * r1, dim_symbol(f.name, f"DIA{nd}")))
+            elif abs(t1 - t2) < 1e-9 and i != start_face:   # shoulder / end face
+                npos += 1
+                dims.append({"type": "line_line", "refs": [{"ent": i}, {"ent": start_face}],
+                             "place": rnd(P(t1, max(r1, r2) + 8))})
+                names.append((t1 - segs[0].start, dim_symbol(f.name, f"POS{npos}")))
+        self._sketched(f, "feature.revolve", {"name": f.name, "angle": 360.0},
+                       f"revolve {f.name} on {plane}", plane, ents, dims, names)
         self.revolve = f
 
         perp2 = cross(ax, radial)
@@ -261,10 +356,14 @@ class Translator:
                  for k in range(f.sides)]
 
         self._datum(f.id, ref, dot(center, DEFAULT_PLANES[ref]), dtm, f"datum {dtm} at mid-length of {f.name}")
-        sketch = self._sketch(f.id, f.name, dtm, polyline(verts))
-        self.steps.append(Step(f.id, "feature.extrude",
-                               {"name": f.name, "depth": length, "sketch": sketch},
-                               f"extrude {f.name} (symmetric {length:g})"))
+        ents = polyline(verts)
+        dims, names = [], []
+        if f.sides % 2 == 0 and len(ents) == f.sides:        # across flats: opposite sides
+            dims.append({"type": "line_line", "refs": [{"ent": 0}, {"ent": f.sides // 2}],
+                         "place": rnd(add(center, mul(n0, apothem * 0.3)))})
+            names.append((f.across_flats, dim_symbol(f.name, "AF")))
+        self._sketched(f, "feature.extrude", {"name": f.name, "depth": length},
+                       f"extrude {f.name} (symmetric {length:g})", dtm, ents, dims, names)
 
         area = 0.5 * f.sides * circum ** 2 * math.sin(2 * math.pi / f.sides)
         fill = self._fill_radius(f)
@@ -298,10 +397,53 @@ class Translator:
         ents = [centerline(top, apex)] + polyline(pts)
         label = f"hole {f.name} " + (f"{f.thread.designation} " if f.thread else "") + \
                 f"Ø{f.diameter:g} x {f.depth:g} (revolve cut on {plane})"
-        sketch = self._sketch(f.id, f.name, plane, ents)
-        self.steps.append(Step(f.id, "feature.revolve",
-                               {"name": f.name, "angle": 360.0, "cut": True, "sketch": sketch}, label))
+
+        # Dims: drill diameter; axis position from the mirror plane (pairs) or from the
+        # sketch reference perpendicular to the axis direction in the sketch.
+        dims, names, ref0 = [], [], None
+        wall = next(i for i, en in enumerate(ents) if en["type"] == "line"
+                    and abs(dot(sub(v(en["p2"]), v(en["p1"])), rv)) < 1e-9
+                    and abs(dot(sub(v(en["p1"]), e), rv) - r) < 1e-9)
+        dims.append({"type": "line_line", "refs": [{"ent": wall}, {"ent": 0}], "diameter": True,
+                     "place": rnd(add(add(e, mul(u, f.depth / 2)), mul(rv, r + 4)))})
+        names.append((f.diameter, dim_symbol(f.name, "DIA")))
+        if f.id in self._mirror_of:
+            k, mp, mn = self._mirror_of[f.id]
+            ref0 = self._plane_at(f.id, mp, mn, f"MIRROR_PLANE_{k + 1}")
+        else:
+            pn = self.planes[plane][0]
+            ref0 = next(rf for rf in self._base_refs(f.id, plane)
+                        if abs(dot(self.planes[rf][0], u)) < 1e-9 and abs(dot(self.planes[rf][0], pn)) < 1e-9)
+        rn, rd = self.planes[ref0]
+        pos = abs(dot(e, rn) - rd)
+        if pos > 1e-6:                                        # an axis on the reference needs no dim
+            dims.append({"type": "line_line", "refs": [{"ent": 0}, {"ref": 0}],
+                         "place": rnd(sub(add(e, mul(rn, -(dot(e, rn) - rd) / 2)), mul(u, 4)))})
+            names.append((pos, dim_symbol(f.name, "POS")))
+            if f.id in self._mirror_of:
+                self._mirror_pos.setdefault(self._mirror_of[f.id][0], []).append(names[-1][1])
+        self._sketched(f, "feature.revolve", {"name": f.name, "angle": 360.0, "cut": True}, label,
+                       plane, ents, dims, names, ref0=ref0)
         self.expected.volume -= math.pi * r * r * f.depth + math.pi * r * r * tip / 3.0
+        if f.thread:
+            self._thread(f, e, u)
+
+    def _thread(self, f: Hole, e: Vec, u: Vec) -> None:
+        """Cosmetic thread: datum plane at the entry point, normal to the hole axis."""
+        try:
+            ref, _ = plane_normal_to(u)
+        except PlanError as err:
+            self.expected.notes.append(f"{f.id}: no cosmetic thread ({err})")
+            return
+        start = dim_symbol(f.name, "TST")
+        self.steps.append(self._datum_step(f.id, ref, dot(e, DEFAULT_PLANES[ref]), start,
+                                           f"datum {start} (thread start)", optional=True))
+        t = f.thread
+        self.steps.append(Step(f.id, "feature.cosmetic_thread",
+                               {"name": dim_symbol(f.name, "THREAD"), "hole": f.name, "start_plane": start,
+                                "diameter": t.nominal_diameter, "depth": t.depth},
+                               f"cosmetic thread {t.designation}x{t.pitch:g} depth {t.depth:g} in {f.name}",
+                               optional=True))
 
     # ---- slot cut ------------------------------------------------------
 
@@ -328,10 +470,11 @@ class Translator:
                              for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1))])
 
         self._datum(f.id, ref, dot(mid, DEFAULT_PLANES[ref]), dtm, f"datum {dtm} at mid-depth of {f.name}")
-        sketch = self._sketch(f.id, f.name, dtm, ents)
-        self.steps.append(Step(f.id, "feature.extrude",
-                               {"name": f.name, "depth": total, "cut": True, "sketch": sketch},
-                               f"cut {f.name} {f.length:g}x{f.width:g}x{f.depth:g}"))
+        # width between the two straight sides (entities 0 and 2 in both outlines)
+        dims = [{"type": "line_line", "refs": [{"ent": 0}, {"ent": 2}], "place": rnd(add(mid, mul(ul, h * 0.5)))}]
+        names = [(f.width, dim_symbol(f.name, "W"))]
+        self._sketched(f, "feature.extrude", {"name": f.name, "depth": total, "cut": True},
+                       f"cut {f.name} {f.length:g}x{f.width:g}x{f.depth:g}", dtm, ents, dims, names)
         self.expected.volume -= self._slot_removed_volume(f, c, ud, ul)
 
     def _slot_removed_volume(self, f: SlotCut, c, ud, ul) -> float:
@@ -365,8 +508,8 @@ class Translator:
         return total
 
 
-def translate(plan: ModelPlan) -> tuple[list[Step], Expected]:
-    return Translator(plan).run()
+def translate(plan: ModelPlan, dimensioned: bool = True) -> tuple[list[Step], Expected]:
+    return Translator(plan, dimensioned).run()
 
 
 # --------------------------------------------------------------------------
@@ -385,6 +528,8 @@ class BuildReport:
     expected_bbox_min: list[float] | None = None
     expected_bbox_max: list[float] | None = None
     checks: list[dict[str, Any]] = field(default_factory=list)
+    dimensions: dict[str, float] = field(default_factory=dict)   # named feature dims
+    relations: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     error: str | None = None
     seconds: float = 0.0
@@ -393,11 +538,43 @@ class BuildReport:
         return self.__dict__.copy()
 
 
-def build(plan: ModelPlan, client: BridgeClient, part_name: str | None = None) -> BuildReport:
+def _name_dims(client: BridgeClient, part: str, s: Step, res: dict, rep: BuildReport) -> None:
+    """Renames the feature dims created for s.name_dims (matched by value, in creation order)."""
+    pool = list(res.get("dims", []))
+    for value, symbol in s.name_dims:
+        hit = next((d for d in pool if abs(d["value"] - value) < 1e-6), None)
+        if hit is None:
+            rep.notes.append(f"{s.feature_id}: no feature dimension with value {value:g} for {symbol}")
+            continue
+        pool.remove(hit)
+        try:
+            client.call("dimension.set", part=part, symbol=hit["symbol"], rename=symbol)
+            rep.dimensions[symbol] = hit["value"]
+        except BridgeError as e:
+            rep.notes.append(f"{s.feature_id}: rename {hit['symbol']} -> {symbol} failed: {e}")
+
+
+def _drop_unused_helper(client: BridgeClient, rep: BuildReport, failed: Step) -> None:
+    """If an optional feature failed right after the optional datum created for it
+    (thread start plane), delete that datum so no orphan is left in the model."""
+    ok = [x for x in rep.steps if x["ok"]]
+    prev = ok[-1] if ok else None
+    if (failed.cmd == "feature.cosmetic_thread" and prev and prev["feature"] == failed.feature_id
+            and "feature_id" in (prev.get("result") or {}) and prev["step"].startswith("datum ")):
+        try:
+            client.call("feature.delete", part=rep.part, id=prev["result"]["feature_id"])
+            prev["removed"] = True
+        except BridgeError:
+            pass
+
+
+def build(plan: ModelPlan, client: BridgeClient, part_name: str | None = None,
+          dimensioned: bool = True) -> BuildReport:
     rep = BuildReport()
     t0 = time.perf_counter()
     try:
-        steps, exp = translate(plan)
+        tr = Translator(plan, dimensioned)
+        steps, exp = tr.run()
     except PlanError as e:
         rep.error = f"plan not buildable: {e}"
         return rep
@@ -405,19 +582,50 @@ def build(plan: ModelPlan, client: BridgeClient, part_name: str | None = None) -
     rep.expected_bbox_min, rep.expected_bbox_max = rnd(exp.bbox_min), rnd(exp.bbox_max)
     rep.notes += exp.notes
 
+    def run(s: Step, params: dict) -> dict:
+        t = time.perf_counter()
+        res = client.call(s.cmd, part=rep.part, **params)
+        rep.steps.append({"feature": s.feature_id, "step": s.label, "ok": True,
+                          "ms": round((time.perf_counter() - t) * 1000, 1), "result": res})
+        return res
+
     try:
         rep.part = client.call("part.create", name=part_name or plan.part_name)["part"]
         for s in steps:
-            t = time.perf_counter()
             try:
-                res = client.call(s.cmd, part=rep.part, **s.params)
+                res = run(s, s.params)
+                if s.name_dims:
+                    _name_dims(client, rep.part, s, res, rep)
             except BridgeError as e:
+                if s.fallback:
+                    rep.notes.append(f"{s.feature_id}: dimensioned sketch failed ({e}); rigid fallback used")
+                    try:
+                        for pre in s.fallback["pre"]:
+                            run(pre, pre.params)
+                        run(s, s.fallback["params"])
+                        continue
+                    except BridgeError as e2:
+                        e = e2
                 rep.steps.append({"feature": s.feature_id, "step": s.label, "ok": False, "error": str(e)})
+                if s.optional:
+                    rep.notes.append(f"{s.feature_id}: optional step skipped: {s.label}: {e}")
+                    _drop_unused_helper(client, rep, s)
+                    continue
                 rep.error = f"step failed: {s.label}: {e}"
                 return rep
-            rep.steps.append({"feature": s.feature_id, "step": s.label, "ok": True,
-                              "ms": round((time.perf_counter() - t) * 1000, 1), "result": res})
+
+        # design intent as relations (only between dims that were actually named)
+        rels = [f"{a} = {b}" for a, b in tr.relations if a in rep.dimensions and b in rep.dimensions]
+        if rels:
+            try:
+                rep.relations = client.call("part.relations", part=rep.part, set=rels)["relations"]
+            except BridgeError as e:
+                rep.notes.append(f"relations not set: {e}")
         m = client.call("part.measure", part=rep.part)
+        try:
+            client.call("view.fit", part=rep.part)
+        except BridgeError:
+            pass
     except BridgeError as e:
         rep.error = str(e)
         return rep
@@ -444,22 +652,30 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("plan", help="Model Plan JSON")
     ap.add_argument("--part-name", help="override the Creo part name")
     ap.add_argument("--dry-run", action="store_true", help="only print the bridge steps")
+    ap.add_argument("--rigid", action="store_true", help="rigid sketches only (no feature dimensions)")
     ap.add_argument("-o", "--report", help="write the build report JSON here")
     a = ap.parse_args(argv)
 
     plan = ModelPlan.model_validate_json(Path(a.plan).read_text(encoding="utf-8"))
     if a.dry_run:
-        steps, exp = translate(plan)
+        tr = Translator(plan, not a.rigid)
+        steps, exp = tr.run()
         for s in steps:
-            print(f"{s.cmd:20s} {s.label}")
+            print(f"{s.cmd:24s} {s.label}" + (f"  dims: {[n for _, n in s.name_dims]}" if s.name_dims else ""))
+        for r in tr.relations:
+            print(f"relation                 {r[0]} = {r[1]}")
         print(f"expected volume {exp.volume:.3f}  bbox {rnd(exp.bbox_min)}..{rnd(exp.bbox_max)}")
         return 0
 
     with BridgeClient() as client:
-        rep = build(plan, client, a.part_name)
+        rep = build(plan, client, a.part_name, dimensioned=not a.rigid)
 
     for s in rep.steps:
         print(f"  {'ok ' if s['ok'] else 'ERR'} {s['step']}" + (f"  ({s['ms']} ms)" if s.get("ms") else ""))
+    if rep.dimensions:
+        print("  dims: " + ", ".join(f"{k}={v:g}" for k, v in rep.dimensions.items()))
+    for r in rep.relations:
+        print(f"  relation: {r}")
     for c in rep.checks:
         print(f"  {'PASS' if c['passed'] else 'FAIL'} {c['name']}: {c['detail']}")
     for n in rep.notes:

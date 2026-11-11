@@ -29,6 +29,12 @@
 #include "ProWindows.h"
 #include "ProUtil.h"
 #include "ProArray.h"
+#include "ProSecdim.h"
+#include "ProDimension.h"
+#include "ProRelSet.h"
+#include "ProView.h"
+#include "ProThread.h"
+#include "ProWstring.h"
 
 #include "model_ops.h"
 
@@ -641,7 +647,12 @@ static void read_dims(ProSection sec, mo_sketch_info *info)
     if (ProSecdimIdsGet(sec, &ids, &n) != PRO_TK_NO_ERROR || !ids) return;
     for (i = 0; i < n && info->n_dims < 32; i++) {
         double val;
-        if (ProSecdimValueGet(sec, ids[i], &val) == PRO_TK_NO_ERROR) info->dims[info->n_dims++] = val;
+        ProSecdimType t = PRO_TK_DIM_TYPE_UNKNOWN;
+        if (ProSecdimValueGet(sec, ids[i], &val) == PRO_TK_NO_ERROR) {
+            ProSecdimTypeGet(sec, ids[i], &t);
+            info->dim_types[info->n_dims] = (int)t;
+            info->dims[info->n_dims++] = val;
+        }
     }
     ProArrayFree((ProArray *)&ids);
 }
@@ -704,6 +715,48 @@ static ProError add_entity(ProSection sec, const sk_xform *x, const mo_entity *e
     return PRO_TK_NO_ERROR;
 }
 
+/* Creates the explicit dimensions of the sketch. Entity ids are the fresh ids
+ * from add_entity (ex[i].id); projected references are ref_ids[]. */
+static ProError add_dims(ProSection sec, const sk_xform *x, const mo_sketch *sk, const sk_expect *ex,
+                         const int *ref_ids, int n_refs, mo_sketch_info *info)
+{
+    int i, k;
+    for (i = 0; i < sk->n_dims; i++) {
+        const mo_dim *d = &sk->dims[i];
+        int ids[MO_DIM_MAX_REFS], dim_id = -1, first_ent = -1;
+        ProSectionPointType pts[MO_DIM_MAX_REFS];
+        Pro2dPnt place;
+        ProError err;
+
+        if (d->n_refs < 1 || d->n_refs > MO_DIM_MAX_REFS) FAIL(PRO_TK_BAD_INPUTS, "dim %d: 1..3 references needed", i);
+        for (k = 0; k < d->n_refs; k++) {
+            if (d->is_ref[k]) {
+                if (d->ent[k] < 0 || d->ent[k] >= n_refs) FAIL(PRO_TK_BAD_INPUTS, "dim %d: no sketch reference %d", i, d->ent[k]);
+                ids[k] = ref_ids[d->ent[k]];
+            } else {
+                if (d->ent[k] < 0 || d->ent[k] >= sk->n_ents) FAIL(PRO_TK_BAD_INPUTS, "dim %d: no entity %d", i, d->ent[k]);
+                ids[k] = ex[d->ent[k]].id;
+                if (first_ent < 0) first_ent = d->ent[k];
+            }
+            pts[k] = (ProSectionPointType)d->pt[k];
+        }
+        if (d->has_place) {
+            xf_to_2d(x, d->place, place);
+        } else {           /* next to the first referenced entity */
+            const sk_expect *e = &ex[first_ent >= 0 ? first_ent : 0];
+            place[0] = e->p[0] + 2.0; place[1] = e->p[1] + 2.0;
+        }
+        err = ProSecdimCreate(sec, ids, pts, d->n_refs, (ProSecdimType)d->type, place, &dim_id);
+        if (err != PRO_TK_NO_ERROR) FAIL(err, "dim %d: ProSecdimCreate (type %d) failed", i, d->type);
+        if (d->diameter && (err = ProSecdimDiameterSet(sec, dim_id)) != PRO_TK_NO_ERROR)
+            FAIL(err, "dim %d: diameter conversion failed (needs exactly one centerline)", i);
+        if (d->has_value && (err = ProSecdimValueSet(sec, dim_id, d->value)) != PRO_TK_NO_ERROR)
+            FAIL(err, "dim %d: set value %g failed", i, d->value);
+        info->n_explicit++;
+    }
+    return PRO_TK_NO_ERROR;
+}
+
 static ProError build_section(ProSection sec, const mo_sketch *sk,
                               const double sk_origin[3], const double sk_normal[3],
                               ref_plane *refs, int n_refs, mo_sketch_info *info)
@@ -753,6 +806,10 @@ static ProError build_section(ProSection sec, const mo_sketch *sk,
     for (i = 0; i < sk->n_ents; i++)
         if ((err = add_entity(sec, &x, &sk->ents[i], i, &ex[i])) != PRO_TK_NO_ERROR) { free(ex); return err; }
 
+    if (sk->n_dims > 0 && sk->solve_mode != MO_SOLVE_AUTODIM) {
+        free(ex);
+        FAIL(PRO_TK_BAD_INPUTS, "explicit sketch dims need solve_mode \"autodim\"");
+    }
     if (sk->solve_mode == MO_SOLVE_RIGID || sk->solve_mode == MO_SOLVE_RIGID_AUTODIM) {
         /* SolveRigid fixes every entity's coordinates relative to a sketch csys.
          * Found empirically (Creo 13): the csys must sit where the two projected
@@ -790,8 +847,10 @@ static ProError build_section(ProSection sec, const mo_sketch *sk,
         if (err == PRO_TK_NO_ERROR && sk->solve_mode == MO_SOLVE_RIGID_AUTODIM)
             err = sec_step(sec, ProSectionAutodim, "autodim");
     } else {
-        /* PTC's UtilSect.c sequence: autodim, fresh error list, regenerate (no solve). */
-        err = sec_step(sec, ProSectionAutodim, "autodim");
+        /* Explicit dims first, then PTC's UtilSect.c sequence: autodim (adds weak dims
+         * for what is still undetermined), fresh error list, regenerate (no solve). */
+        err = add_dims(sec, &x, sk, ex, ids, n_refs, info);
+        if (err == PRO_TK_NO_ERROR) err = sec_step(sec, ProSectionAutodim, "autodim");
     }
     if (err == PRO_TK_NO_ERROR) err = sec_step(sec, ProSectionRegenerate, "regenerate");
 
@@ -817,6 +876,8 @@ static ProError build_section(ProSection sec, const mo_sketch *sk,
 
 typedef enum { SK_EXTRUDE, SK_REVOLVE } sk_kind;
 
+#define DEC_OPT "default_dec_places"   /* Creo 13 has no sketcher_dec_places; autodim rounds to this */
+
 static ProError create_sketched(ProMdl part, sk_kind kind, const char *name, const mo_sketch *sk,
                                 double amount, const mo_solid_opts *o, int *feat_id, mo_sketch_info *info)
 {
@@ -831,6 +892,8 @@ static ProError create_sketched(ProMdl part, sk_kind kind, const char *name, con
     ProSection section;
     ProFeature feat;
     ProError err;
+    char old_dec[64] = "";
+    int dec_set = 0;
 
     mo_last_error[0] = 0;
     memset(info, 0, sizeof *info);
@@ -918,6 +981,14 @@ static ProError create_sketched(ProMdl part, sk_kind kind, const char *name, con
     if ((err = elem_get(created, PRO_E_STD_SECTION, PRO_E_SKETCHER, &sk_elem)) != PRO_TK_NO_ERROR) goto done;
     if ((err = ProElementSpecialvalueGet(sk_elem, NULL, (void **)&section)) != PRO_TK_NO_ERROR) goto done;
 
+    /* Autodim rounds dimension values to sketcher_dec_places; raise it while this
+     * feature is solved and completed, restore it afterwards (see done:). */
+    if (sk->dec_places > 0 && mo_config_get(DEC_OPT, old_dec, sizeof old_dec) == PRO_TK_NO_ERROR) {
+        char v[16];
+        snprintf(v, sizeof v, "%d", sk->dec_places);
+        if (mo_config_set(DEC_OPT, v) == PRO_TK_NO_ERROR) dec_set = 1;
+    }
+
     if ((err = build_section(section, sk, sk_o, sk_n, refs, n_refs, info)) != PRO_TK_NO_ERROR) goto done;
 
     /* Material side / direction (valid once the section exists). Defaults follow PTC samples:
@@ -948,6 +1019,7 @@ static ProError create_sketched(ProMdl part, sk_kind kind, const char *name, con
     rename_feature(part, feat.id, name);
 
 done:
+    if (dec_set) mo_config_set(DEC_OPT, old_dec);
     if (created) ProFeatureElemtreeFree(&feat, created);
     if (err != PRO_TK_NO_ERROR && have_feature) mo_feature_delete(part, feat.id);   /* no half-built leftovers */
     if (tree) ProElementFree(&tree);
@@ -970,4 +1042,443 @@ ProError mo_revolve(ProMdl part, const char *name, const mo_sketch *sk, double a
 {
     if (angle <= 0 || angle > 360) FAIL(PRO_TK_BAD_INPUTS, "angle must be in (0, 360]");
     return create_sketched(part, SK_REVOLVE, name, sk, angle, opts, feat_id, info);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Cosmetic thread                                                          */
+/* ------------------------------------------------------------------------ */
+
+typedef struct { ProGeomitem items[16]; int n; } srf_list;
+
+static ProError collect_surface_cb(ProGeomitem *item, ProError status, ProAppData data)
+{
+    srf_list *l = (srf_list *)data;
+    if (l->n < 16) l->items[l->n++] = *item;
+    return PRO_TK_NO_ERROR;
+}
+
+/* Surface data of a geometry item; caller frees with ProGeomitemdataFree. */
+static ProSurfacedata *surface_data(ProGeomitem *item, ProGeomitemdata **gd)
+{
+    *gd = NULL;
+    if (ProGeomitemdataGet(item, gd) != PRO_TK_NO_ERROR || !*gd) return NULL;
+    if ((*gd)->obj_type != PRO_SURFACE) { ProGeomitemdataFree(gd); return NULL; }
+    return (*gd)->data.p_surface_data;
+}
+
+static ProError feature_by_name(ProMdl part, const char *name, ProFeature *f)
+{
+    ProName w;
+    ProStringToWstring(w, (char *)name);
+    if (ProModelitemByNameInit(part, PRO_FEATURE, w, (ProModelitem *)f) != PRO_TK_NO_ERROR)
+        FAIL(PRO_TK_E_NOT_FOUND, "feature '%s' not found", name);
+    return PRO_TK_NO_ERROR;
+}
+
+/* Projection of a box centre onto the axis (origin, unit dir) */
+static double box_center_on_axis(const double mn[3], const double mx[3], const double o[3], const double dir[3])
+{
+    double c[3], d[3];
+    int i;
+    for (i = 0; i < 3; i++) c[i] = 0.5 * (mn[i] + mx[i]);
+    sub3(c, o, d);
+    return dot3(d, dir);
+}
+
+/* variant bits (diagnostics while the element tree is being worked out):
+ *  1 add PRO_E_FEATURE_FORM = PRO_REVOLVE     2 add PRO_E_STD_FEATURE_NAME
+ *  4 create incomplete first, then redefine     8 omit the diameter element
+ * 16 omit PRO_E_THRD_TYPE_OPT_NEW */
+static ProError create_thread(ProMdl part, ProSelection srf, ProSelection start, double diameter,
+                              double depth, int flip, int variant, int *feat_id)
+{
+    ProElement tree = NULL, dep;
+    ProSelection msel = NULL;
+    ProFeatureCreateOptions *opts = NULL;
+    ProErrorlist errors;
+    ProFeature feat;
+    ProElement e;
+    ProError err;
+
+    ProElementAlloc(PRO_E_FEATURE_TREE, &tree);
+    add_int(tree, PRO_E_FEATURE_TYPE, PRO_FEAT_THREAD);
+    if (variant & 1) add_int(tree, PRO_E_FEATURE_FORM, PRO_REVOLVE);
+    if (variant & 2) {
+        ProName w;
+        ProStringToWstring(w, "COSMETIC_THREAD");
+        ProElementAlloc(PRO_E_STD_FEATURE_NAME, &e);
+        ProElementWstringSet(e, w);
+        ProElemtreeElementAdd(tree, NULL, e);
+    }
+    if (!(variant & 16)) {
+        ProElementAlloc(PRO_E_THRD_TYPE_OPT_NEW, &e);            /* simple thread */
+        ProElementBooleanSet(e, PRO_B_FALSE);
+        ProElemtreeElementAdd(tree, NULL, e);
+    }
+    add_ref(tree, PRO_E_THRD_SURF_NEW, srf);
+    if (!(variant & 8)) add_double(tree, PRO_E_THRD_DIAM_NEW, diameter);
+    add_ref(tree, PRO_E_THRD_START_REF_NEW, start);
+    add_compound(tree, PRO_E_THRD_DEP_COMP_NEW, &dep);
+    ProElementAlloc(PRO_E_THRD_DEP_OPT_NEW, &e);             /* blind */
+    ProElementBooleanSet(e, PRO_B_FALSE);
+    ProElemtreeElementAdd(dep, NULL, e);
+    add_int(dep, PRO_E_THRD_FLIP_OPT_NEW, flip);
+    add_double(dep, PRO_E_THRD_DEP_VAL_NEW, depth);
+
+    model_selection(part, &msel);
+    ProArrayAlloc(1, sizeof(ProFeatureCreateOptions), 1, (ProArray *)&opts);
+    opts[0] = (variant & 4) ? PRO_FEAT_CR_INCOMPLETE_FEAT : CREATE_OPT;
+    memset(&errors, 0, sizeof errors);
+    err = ProFeatureWithoptionsCreate(msel, tree, opts, PRO_REGEN_NO_FLAGS, &feat, &errors);
+    if (err != PRO_TK_NO_ERROR) {
+        note_errorlist((variant & 4) ? "create incomplete cosmetic thread" : "create cosmetic thread", &errors);
+        snprintf(mo_last_error + strlen(mo_last_error), sizeof mo_last_error - strlen(mo_last_error),
+                 " (%s, %d element errors, variant %d)", mo_err_name(err), errors.error_number, variant);
+    } else if (variant & 4) {
+        ProAsmcomppath cp;
+        ProElement created = NULL;
+        char tmp[PRO_PATH_SIZE];
+        ProPath wpath;
+        const char *td = getenv("TEMP");
+        ProSelectionAsmcomppathGet(msel, &cp);
+        /* diagnostics: what we sent, and what Creo made of it */
+        snprintf(tmp, sizeof tmp, "%s\\creo_bridge_thread_in.xml", td ? td : ".");
+        ProStringToWstring(wpath, tmp);
+        ProElemtreeWrite(tree, PRO_ELEMTREE_XML, wpath);
+        if (ProFeatureElemtreeExtract(&feat, NULL, PRO_FEAT_EXTRACT_NO_OPTS, &created) == PRO_TK_NO_ERROR) {
+            snprintf(tmp, sizeof tmp, "%s\\creo_bridge_thread_out.xml", td ? td : ".");
+            ProStringToWstring(wpath, tmp);
+            ProElemtreeWrite(created, PRO_ELEMTREE_XML, wpath);
+        }
+        opts[0] = CREATE_OPT;
+        memset(&errors, 0, sizeof errors);
+        err = ProFeatureWithoptionsRedefine(&cp, &feat, (variant & 32) && created ? created : tree,
+                                            opts, PRO_REGEN_NO_FLAGS, &errors);
+        if (created) ProFeatureElemtreeFree(&feat, created);
+        if (err != PRO_TK_NO_ERROR) {
+            note_errorlist("complete cosmetic thread (redefine)", &errors);
+            snprintf(mo_last_error + strlen(mo_last_error), sizeof mo_last_error - strlen(mo_last_error),
+                     " (%s, %d element errors)", mo_err_name(err), errors.error_number);
+            mo_feature_delete(part, feat.id);
+        }
+    }
+    if (err == PRO_TK_NO_ERROR) *feat_id = feat.id;
+    ProArrayFree((ProArray *)&opts);
+    ProSelectionFree(&msel);
+    ProElementFree(&tree);
+    return err;
+}
+
+/* Finds a cylinder of the SOLID with the given axis and radius. Surfaces listed by
+ * ProFeatureGeomitemVisit on a revolve cut did not resolve as thread references
+ * (PRO_REF_MISSING in the element tree), so the reference comes from the solid. */
+typedef struct { double o[3], d[3], r; int id; } cyl_find;
+
+static ProError solid_cyl_cb(ProSurface s, ProError status, ProAppData app)
+{
+    cyl_find *c = (cyl_find *)app;
+    ProGeomitemdata *gd = NULL;
+    ProError ret = PRO_TK_NO_ERROR;
+    if (ProSurfaceDataGet(s, &gd) != PRO_TK_NO_ERROR || !gd) return PRO_TK_NO_ERROR;
+    if (gd->data.p_surface_data->type == PRO_SRF_CYL) {
+        const ProCylinderdata *cy = &gd->data.p_surface_data->srf_shape.cylinder;
+        double e3[3], w[3], t, off[3];
+        int j;
+        for (j = 0; j < 3; j++) e3[j] = cy->e3[j];
+        unit3(e3);
+        sub3(cy->origin, c->o, w);
+        t = dot3(w, c->d);
+        for (j = 0; j < 3; j++) off[j] = w[j] - t * c->d[j];
+        if (fabs(cy->radius - c->r) < 1e-6 && fabs(fabs(dot3(e3, c->d)) - 1) < 1e-9 && sqrt(dot3(off, off)) < 1e-6) {
+            ProSurfaceIdGet(s, &c->id);
+            ret = PRO_TK_E_FOUND;
+        }
+    }
+    ProGeomitemdataFree(&gd);
+    return ret;
+}
+
+ProError mo_cosmetic_thread(ProMdl part, const char *name, const char *hole_feature,
+                            const char *start_plane, double diameter, double depth,
+                            int variant, int *feat_id, int *verified)
+{
+    ProFeature hole, thr;
+    srf_list hs, ts;
+    ProGeomitemdata *gd = NULL;
+    ProSurfacedata *sd;
+    ProSelection srf_sel = NULL, start_sel = NULL;
+    double axis_o[3], axis_d[3], hole_lo = 0, hole_hi = 0, hole_r = 0, po[3], pn[3];
+    int cyl = -1, i, attempt;
+    ProError err;
+
+    mo_last_error[0] = 0;
+    *verified = 0;
+    if (diameter <= 0 || depth <= 0) FAIL(PRO_TK_BAD_INPUTS, "diameter and depth must be > 0");
+    if ((err = feature_by_name(part, hole_feature, &hole)) != PRO_TK_NO_ERROR) return err;
+
+    /* The hole's cylindrical surface (a revolve gives two half cylinders; any one will do) */
+    hs.n = 0;
+    ProFeatureGeomitemVisit(&hole, PRO_SURFACE, collect_surface_cb, NULL, (ProAppData)&hs);
+    /* Largest cylinder: the profile line on the axis revolves into a degenerate
+     * cylinder of radius ~1e-5, which must not be taken. */
+    for (i = 0; i < hs.n; i++) {
+        if ((sd = surface_data(&hs.items[i], &gd)) != NULL) {
+            if (sd->type == PRO_SRF_CYL && sd->srf_shape.cylinder.radius > 1e-3 &&
+                sd->srf_shape.cylinder.radius > hole_r) {
+                const ProCylinderdata *c = &sd->srf_shape.cylinder;
+                int j;
+                for (j = 0; j < 3; j++) { axis_o[j] = c->origin[j]; axis_d[j] = c->e3[j]; }
+                unit3(axis_d);
+                hole_r = c->radius;
+                hole_lo = hole_hi = box_center_on_axis(sd->xyz_min, sd->xyz_max, axis_o, axis_d);
+                {   /* axial extent from the approximate box corners */
+                    double a[3], b[3], ta, tb;
+                    sub3(sd->xyz_min, axis_o, a); sub3(sd->xyz_max, axis_o, b);
+                    ta = dot3(a, axis_d); tb = dot3(b, axis_d);
+                    hole_lo = fmin(ta, tb); hole_hi = fmax(ta, tb);
+                }
+                cyl = i;
+            }
+            ProGeomitemdataFree(&gd);
+        }
+    }
+    if (cyl < 0) FAIL(PRO_TK_E_NOT_FOUND, "feature '%s' has no cylindrical surface", hole_feature);
+
+    {
+        cyl_find cf;
+        ProModelitem srf_item;
+        memcpy(cf.o, axis_o, sizeof cf.o);
+        memcpy(cf.d, axis_d, sizeof cf.d);
+        cf.r = hole_r;
+        cf.id = -1;
+        ProSolidSurfaceVisit((ProSolid)part, solid_cyl_cb, NULL, (ProAppData)&cf);
+        if (cf.id < 0) FAIL(PRO_TK_E_NOT_FOUND, "no solid cylinder of radius %g on the axis of '%s'", hole_r, hole_feature);
+        ProModelitemInit(part, cf.id, PRO_SURFACE, &srf_item);
+        if ((err = ProSelectionAlloc(NULL, &srf_item, &srf_sel)) != PRO_TK_NO_ERROR)
+            FAIL(err, "select hole surface");
+    }
+    if ((err = plane_selection(part, start_plane, &start_sel, po, pn)) != PRO_TK_NO_ERROR) {
+        ProSelectionFree(&srf_sel);
+        return err;
+    }
+
+    /* Try the normal direction, then the flipped one; keep the one whose thread
+     * surface lies within the hole's cylinder along the axis. */
+    for (attempt = 0; attempt < 2; attempt++) {
+        int flip = attempt == 0 ? PRO_COSTHREAD_THD_FLIP_OPT_NORM : PRO_COSTHREAD_THD_FLIP_OPT_FLIP;
+        double t = 0;
+        int found = 0;
+        if ((err = create_thread(part, srf_sel, start_sel, diameter, depth, flip, variant, feat_id)) != PRO_TK_NO_ERROR) continue;
+        if (feature_failed(part, *feat_id)) {
+            mo_feature_delete(part, *feat_id);
+            err = PRO_TK_GENERAL_ERROR;
+            snprintf(mo_last_error, sizeof mo_last_error, "cosmetic thread failed to regenerate");
+            continue;
+        }
+        ProFeatureInit((ProSolid)part, *feat_id, &thr);
+        ts.n = 0;
+        ProFeatureGeomitemVisit(&thr, PRO_SURFACE, collect_surface_cb, NULL, (ProAppData)&ts);
+        for (i = 0; i < ts.n && !found; i++) {
+            if ((sd = surface_data(&ts.items[i], &gd)) != NULL) {
+                t = box_center_on_axis(sd->xyz_min, sd->xyz_max, axis_o, axis_d);
+                found = 1;
+                ProGeomitemdataFree(&gd);
+            }
+        }
+        if (!found) break;                     /* nothing to check against; keep it */
+        if (t >= hole_lo - 1e-3 && t <= hole_hi + 1e-3) { *verified = 1; break; }
+        mo_feature_delete(part, *feat_id);      /* thread points out of the hole: flip */
+        err = PRO_TK_GENERAL_ERROR;
+        snprintf(mo_last_error, sizeof mo_last_error,
+                 "cosmetic thread lies outside hole '%s' in both directions", hole_feature);
+    }
+    ProSelectionFree(&srf_sel);
+    ProSelectionFree(&start_sel);
+    if (err == PRO_TK_NO_ERROR) rename_feature(part, *feat_id, name);
+    return err;
+}
+
+ProError mo_feature_dump_tree(ProMdl part, const char *feature, const char *path)
+{
+    ProFeature f;
+    ProElement tree = NULL;
+    ProPath w;
+    ProError err;
+    mo_last_error[0] = 0;
+    if ((err = feature_by_name(part, feature, &f)) != PRO_TK_NO_ERROR) return err;
+    if ((err = ProFeatureElemtreeExtract(&f, NULL, PRO_FEAT_EXTRACT_NO_OPTS, &tree)) != PRO_TK_NO_ERROR)
+        FAIL(err, "extract element tree of '%s'", feature);
+    ProStringToWstring(w, (char *)path);
+    err = ProElemtreeWrite(tree, PRO_ELEMTREE_XML, w);
+    ProFeatureElemtreeFree(&f, tree);
+    if (err != PRO_TK_NO_ERROR) FAIL(err, "write %s", path);
+    return PRO_TK_NO_ERROR;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Dimensions / relations                                                   */
+/* ------------------------------------------------------------------------ */
+
+typedef struct { int feat_id; mo_dim_cb cb; void *data; const char *find; ProDimension *hit; } dim_ctx;
+
+static void dim_fill(ProDimension *d, int feat_id, mo_dim_info *out)
+{
+    ProName w;
+    ProDimensiontype t = 0;
+    memset(out, 0, sizeof *out);
+    out->id = d->id;
+    out->feat_id = feat_id;
+    if (ProDimensionSymbolGet(d, w) == PRO_TK_NO_ERROR) ProWstringToString(out->symbol, w);
+    ProDimensionValueGet(d, &out->value);
+    ProDimensionTypeGet(d, &t);
+    out->type = (int)t;
+}
+
+static ProError dim_visit_cb(ProDimension *d, ProError status, ProAppData app)
+{
+    dim_ctx *c = (dim_ctx *)app;
+    mo_dim_info info;
+    dim_fill(d, c->feat_id, &info);
+    if (c->find) {
+        if (strcmp(info.symbol, c->find) == 0) { *c->hit = *d; return PRO_TK_E_FOUND; }
+        return PRO_TK_NO_ERROR;
+    }
+    c->cb(&info, c->data);
+    return PRO_TK_NO_ERROR;
+}
+
+static ProError feat_dims_cb(ProFeature *f, ProError status, ProAppData app)
+{
+    dim_ctx *c = (dim_ctx *)app;
+    ProError err;
+    c->feat_id = f->id;
+    err = ProFeatureDimensionVisit(f, dim_visit_cb, NULL, app);
+    return (c->find && err == PRO_TK_E_FOUND) ? PRO_TK_E_FOUND : PRO_TK_NO_ERROR;
+}
+
+ProError mo_visit_dims(ProMdl part, int feat_id, mo_dim_cb cb, void *data)
+{
+    dim_ctx c;
+    memset(&c, 0, sizeof c);
+    c.cb = cb; c.data = data;
+    mo_last_error[0] = 0;
+    if (feat_id >= 0) {
+        ProFeature f;
+        if (ProFeatureInit((ProSolid)part, feat_id, &f) != PRO_TK_NO_ERROR) FAIL(PRO_TK_E_NOT_FOUND, "no feature %d", feat_id);
+        return feat_dims_cb(&f, PRO_TK_NO_ERROR, (ProAppData)&c);
+    }
+    ProSolidFeatVisit((ProSolid)part, feat_dims_cb, NULL, (ProAppData)&c);
+    return PRO_TK_NO_ERROR;
+}
+
+ProError mo_dim_set(ProMdl part, const char *symbol, const double *value,
+                    const char *new_symbol, mo_dim_info *out)
+{
+    ProDimension d;
+    dim_ctx c;
+    ProError err;
+
+    mo_last_error[0] = 0;
+    memset(&c, 0, sizeof c);
+    c.find = symbol; c.hit = &d;
+    d.id = -1;
+    ProSolidFeatVisit((ProSolid)part, feat_dims_cb, NULL, (ProAppData)&c);
+    if (d.id < 0) FAIL(PRO_TK_E_NOT_FOUND, "dimension '%s' not found", symbol);
+    if (value) {
+        if ((err = ProDimensionValueSet(&d, *value)) != PRO_TK_NO_ERROR) FAIL(err, "set value of %s", symbol);
+        if ((err = ProSolidRegenerate((ProSolid)part, PRO_REGEN_NO_FLAGS)) != PRO_TK_NO_ERROR)
+            FAIL(err, "regenerate after changing %s", symbol);
+    }
+    if (new_symbol && *new_symbol) {
+        ProName w;
+        ProStringToWstring(w, (char *)new_symbol);
+        if ((err = ProDimensionSymbolSet(&d, w)) != PRO_TK_NO_ERROR) FAIL(err, "rename %s to %s", symbol, new_symbol);
+    }
+    dim_fill(&d, c.feat_id, out);
+    return PRO_TK_NO_ERROR;
+}
+
+ProError mo_relations(ProMdl part, int set, const char **lines, int n, mo_line_cb cb, void *data)
+{
+    ProModelitem item;
+    ProRelset rs;
+    ProWstring *got = NULL;
+    ProError err;
+    int i, cnt = 0;
+
+    mo_last_error[0] = 0;
+    ProMdlToModelitem(part, &item);
+    if (ProModelitemToRelset(&item, &rs) != PRO_TK_NO_ERROR) {
+        if (!set) return PRO_TK_NO_ERROR;           /* no relations yet */
+        if ((err = ProRelsetCreate(&item, &rs)) != PRO_TK_NO_ERROR) FAIL(err, "create relation set");
+    }
+    if (set) {
+        /* Like PTC's UgRelsEdit.c: the line array must be a ProArray */
+        ProWstring *w = NULL;
+        wchar_t **bufs = (wchar_t **)calloc((size_t)(n > 0 ? n : 1), sizeof(wchar_t *));
+        ProArrayAlloc(0, sizeof(ProWstring), 1, (ProArray *)&w);
+        for (i = 0; i < n; i++) {
+            bufs[i] = (wchar_t *)calloc(strlen(lines[i]) + 1, sizeof(wchar_t));
+            ProStringToWstring(bufs[i], (char *)lines[i]);
+            ProArrayObjectAdd((ProArray *)&w, PRO_VALUE_UNUSED, 1, &bufs[i]);
+        }
+        err = ProRelsetRelationsSet(&rs, w, n);
+        ProArrayFree((ProArray *)&w);
+        for (i = 0; i < n; i++) free(bufs[i]);
+        free(bufs);
+        if (err != PRO_TK_NO_ERROR) FAIL(err, "set relations");
+        if ((err = ProRelsetRegenerate(&rs)) != PRO_TK_NO_ERROR) FAIL(err, "relation error (check the syntax and symbols)");
+        if ((err = ProSolidRegenerate((ProSolid)part, PRO_REGEN_NO_FLAGS)) != PRO_TK_NO_ERROR) FAIL(err, "regenerate");
+    }
+    ProArrayAlloc(0, sizeof(ProWstring), 1, (ProArray *)&got);
+    if (ProRelsetRelationsGet(&rs, &got) == PRO_TK_NO_ERROR && got) {
+        ProArraySizeGet((ProArray)got, &cnt);
+        for (i = 0; i < cnt; i++) {
+            char buf[1024];
+            ProWstringToString(buf, got[i]);
+            cb(buf, data);
+        }
+        ProArrayFree((ProArray *)&got);
+    }
+    return PRO_TK_NO_ERROR;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Session                                                                  */
+/* ------------------------------------------------------------------------ */
+
+ProError mo_fit_view(ProMdl part)
+{
+    int win_id;
+    ProError err;
+    mo_last_error[0] = 0;
+    if ((err = ProMdlWindowGet(part, &win_id)) != PRO_TK_NO_ERROR) FAIL(err, "part has no window");
+    ProWindowActivate(win_id);
+    ProViewReset(part, NULL);
+    if ((err = ProWindowRefit(win_id)) != PRO_TK_NO_ERROR) FAIL(err, "refit");
+    return PRO_TK_NO_ERROR;
+}
+
+ProError mo_config_get(const char *name, char *value, size_t cap)
+{
+    ProName wn;
+    ProPath wv;
+    char buf[PRO_PATH_SIZE * 2];
+    ProError err;
+    ProStringToWstring(wn, (char *)name);
+    if ((err = ProConfigoptionGet(wn, wv)) != PRO_TK_NO_ERROR) FAIL(err, "config option '%s' not found", name);
+    ProWstringToString(buf, wv);
+    snprintf(value, cap, "%s", buf);
+    return PRO_TK_NO_ERROR;
+}
+
+ProError mo_config_set(const char *name, const char *value)
+{
+    ProName wn;
+    ProPath wv;
+    ProError err;
+    ProStringToWstring(wn, (char *)name);
+    ProStringToWstring(wv, (char *)value);
+    if ((err = ProConfigoptSet(wn, wv)) != PRO_TK_NO_ERROR) FAIL(err, "cannot set config option '%s'", name);
+    return PRO_TK_NO_ERROR;
 }

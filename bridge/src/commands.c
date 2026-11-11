@@ -10,6 +10,7 @@
 
 #include "ProToolkit.h"
 #include "ProMdl.h"
+#include "ProSecdimType.h"
 
 #include "commands.h"
 #include "model_ops.h"
@@ -90,18 +91,84 @@ static int resolve_part(const cJSON *p, ProMdl *part, cmd_err *e)
     return 1;
 }
 
-/* Parses a sketch object. ents must be freed by the caller. */
-static int parse_sketch(const cJSON *p, mo_sketch *sk, mo_entity **ents, cmd_err *e)
+static const struct { const char *name; int type; } DIM_TYPES[] = {
+    { "line", PRO_TK_DIM_LINE }, { "line_point", PRO_TK_DIM_LINE_POINT },
+    { "rad", PRO_TK_DIM_RAD }, { "dia", PRO_TK_DIM_DIA }, { "line_line", PRO_TK_DIM_LINE_LINE },
+    { "pnt_pnt", PRO_TK_DIM_PNT_PNT }, { "pnt_pnt_horiz", PRO_TK_DIM_PNT_PNT_HORIZ },
+    { "pnt_pnt_vert", PRO_TK_DIM_PNT_PNT_VERT }, { "arc_angle", PRO_TK_DIM_ARC_ANGLE },
+    { "lines_angle", PRO_TK_DIM_LINES_ANGLE }, { "line_aoc", PRO_TK_DIM_LINE_AOC },
+    { "dia_linear", PRO_TK_DIM_DIA_LINEAR }, { NULL, 0 } };
+
+static const struct { const char *name; int pt; } POINT_TYPES[] = {
+    { "whole", PRO_ENT_WHOLE }, { "start", PRO_ENT_START }, { "end", PRO_ENT_END },
+    { "center", PRO_ENT_CENTER }, { NULL, 0 } };
+
+/* "dims": [{type, refs: [{ent: i | ref: k, pt?}], place?: [x,y,z], value?, diameter?}] */
+static int parse_dims(const cJSON *s, mo_sketch *sk, mo_dim **dims, cmd_err *e)
+{
+    const cJSON *arr = cJSON_GetObjectItemCaseSensitive(s, "dims"), *it;
+    int n, i = 0;
+    *dims = NULL;
+    if (!arr) return 1;
+    if (!cJSON_IsArray(arr)) return fail(e, PRO_TK_BAD_INPUTS, "sketch 'dims' must be an array");
+    if ((n = cJSON_GetArraySize(arr)) == 0) return 1;
+    *dims = (mo_dim *)calloc((size_t)n, sizeof(mo_dim));
+    cJSON_ArrayForEach(it, arr) {
+        mo_dim *d = &(*dims)[i];
+        const char *t = get_str(it, "type", "");
+        const cJSON *refs = cJSON_GetObjectItemCaseSensitive(it, "refs"), *r;
+        int k = 0, j;
+        d->type = -1;
+        for (j = 0; DIM_TYPES[j].name; j++) if (strcmp(t, DIM_TYPES[j].name) == 0) d->type = DIM_TYPES[j].type;
+        if (d->type < 0) return fail(e, PRO_TK_BAD_INPUTS, "dim %d: unknown type '%s'", i, t);
+        if (!cJSON_IsArray(refs) || cJSON_GetArraySize(refs) < 1 || cJSON_GetArraySize(refs) > MO_DIM_MAX_REFS)
+            return fail(e, PRO_TK_BAD_INPUTS, "dim %d: 'refs' must list 1..3 references", i);
+        cJSON_ArrayForEach(r, refs) {
+            const cJSON *ent = cJSON_GetObjectItemCaseSensitive(r, "ent");
+            const cJSON *ref = cJSON_GetObjectItemCaseSensitive(r, "ref");
+            const char *pt = get_str(r, "pt", "whole");
+            if (cJSON_IsNumber(ent)) { d->ent[k] = ent->valueint; d->is_ref[k] = 0; }
+            else if (cJSON_IsNumber(ref)) { d->ent[k] = ref->valueint; d->is_ref[k] = 1; }
+            else return fail(e, PRO_TK_BAD_INPUTS, "dim %d ref %d: needs 'ent' or 'ref'", i, k);
+            d->pt[k] = 0;
+            for (j = 0; POINT_TYPES[j].name; j++) if (strcmp(pt, POINT_TYPES[j].name) == 0) d->pt[k] = POINT_TYPES[j].pt;
+            if (!d->pt[k]) return fail(e, PRO_TK_BAD_INPUTS, "dim %d ref %d: unknown pt '%s'", i, k, pt);
+            k++;
+        }
+        d->n_refs = k;
+        if (cJSON_GetObjectItemCaseSensitive(it, "place")) {
+            if (!get_vec3(it, "place", d->place, e, i)) return 0;
+            d->has_place = 1;
+        }
+        if (cJSON_IsNumber(cJSON_GetObjectItemCaseSensitive(it, "value"))) {
+            d->value = cJSON_GetObjectItemCaseSensitive(it, "value")->valuedouble;
+            d->has_value = 1;
+        }
+        d->diameter = get_bool(it, "diameter", 0);
+        i++;
+    }
+    sk->dims = *dims;
+    sk->n_dims = n;
+    return 1;
+}
+
+/* Parses a sketch object. ents (and dims) must be freed by the caller. */
+static int parse_sketch(const cJSON *p, mo_sketch *sk, mo_entity **ents, mo_dim **dims, cmd_err *e)
 {
     const cJSON *s = cJSON_GetObjectItemCaseSensitive(p, "sketch");
     const cJSON *arr, *it;
     int n, i = 0;
+    double dec = 0;
 
     *ents = NULL;
+    *dims = NULL;
     memset(sk, 0, sizeof *sk);
     if (!cJSON_IsObject(s)) return fail(e, PRO_TK_BAD_INPUTS, "missing 'sketch' object");
     get_num(s, "epsilon", &sk->epsilon, 0, e);
     get_num(s, "max_shift", &sk->max_shift, 0, e);
+    get_num(s, "dec_places", &dec, 0, e);
+    sk->dec_places = (int)dec;
+    if (!parse_dims(s, sk, dims, e)) return 0;
     {
         const char *mode = get_str(s, "solve_mode", "rigid");
         if (strcmp(mode, "autodim") == 0) sk->solve_mode = MO_SOLVE_AUTODIM;
@@ -160,7 +227,20 @@ static cJSON *sketch_info_json(const mo_sketch_info *info)
     cJSON_AddNumberToObject(o, "worst_entity", info->worst_entity);
     cJSON_AddNumberToObject(o, "creo_default_epsilon", info->default_epsilon);
     cJSON_AddItemToObject(o, "dims", cJSON_CreateDoubleArray(info->dims, info->n_dims));
+    cJSON_AddItemToObject(o, "dim_types", cJSON_CreateIntArray(info->dim_types, info->n_dims));
+    cJSON_AddNumberToObject(o, "explicit_dims", info->n_explicit);
     return o;
+}
+
+static void dim_json_cb(const mo_dim_info *d, void *data)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "id", d->id);
+    cJSON_AddNumberToObject(o, "feature_id", d->feat_id);
+    cJSON_AddStringToObject(o, "symbol", d->symbol);
+    cJSON_AddNumberToObject(o, "value", d->value);
+    cJSON_AddNumberToObject(o, "type", d->type);
+    cJSON_AddItemToArray((cJSON *)data, o);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -170,7 +250,9 @@ static cJSON *sketch_info_json(const mo_sketch_info *info)
 static const char *COMMAND_NAMES[] = {
     "bridge.ping", "part.create", "part.close", "part.measure", "part.features",
     "datum.offset_plane", "datum.plane_info",
-    "feature.extrude", "feature.revolve", "feature.status", "feature.delete", NULL };
+    "feature.extrude", "feature.revolve", "feature.status", "feature.delete",
+    "feature.cosmetic_thread", "dimension.list", "dimension.set", "part.relations",
+    "view.fit", "session.config", "feature.dump_tree", NULL };
 
 static int cmd_ping(const cJSON *p, cJSON *r, cmd_err *e)
 {
@@ -264,7 +346,7 @@ static int cmd_plane_info(const cJSON *p, cJSON *r, cmd_err *e)
 
 static int sketched(const cJSON *p, cJSON *r, cmd_err *e, int revolve)
 {
-    ProMdl part; mo_sketch sk; mo_entity *ents = NULL; mo_sketch_info info;
+    ProMdl part; mo_sketch sk; mo_entity *ents = NULL; mo_dim *dims = NULL; mo_sketch_info info;
     mo_solid_opts o; double amount = revolve ? 360.0 : 0.0, mside = 0, dir = 0;
     int id = -1, ok = 0; ProError err;
     char status[64];
@@ -272,7 +354,7 @@ static int sketched(const cJSON *p, cJSON *r, cmd_err *e, int revolve)
     memset(&o, 0, sizeof o);
     memset(&info, 0, sizeof info);
     if (!resolve_part(p, &part, e)) return 0;
-    if (!parse_sketch(p, &sk, &ents, e)) goto out;
+    if (!parse_sketch(p, &sk, &ents, &dims, e)) goto out;
     if (!get_num(p, revolve ? "angle" : "depth", &amount, !revolve, e)) goto out;
     get_num(p, "material_side", &mside, 0, e);
     get_num(p, "direction", &dir, 0, e);
@@ -292,10 +374,117 @@ static int sketched(const cJSON *p, cJSON *r, cmd_err *e, int revolve)
     cJSON_AddNumberToObject(r, "feature_id", id);
     cJSON_AddStringToObject(r, "status", status);
     cJSON_AddItemToObject(r, "sketch", sketch_info_json(&info));
+    mo_visit_dims(part, id, dim_json_cb, cJSON_AddArrayToObject(r, "dims"));
     ok = 1;
 out:
     free(ents);
+    free(dims);
     return ok;
+}
+
+static int cmd_cosmetic_thread(const cJSON *p, cJSON *r, cmd_err *e)
+{
+    ProMdl part; double dia = 0, depth = 0, variant = 0; int id = -1, verified = 0; ProError err;
+    const char *hole = get_str(p, "hole", NULL), *start = get_str(p, "start_plane", NULL);
+    if (!resolve_part(p, &part, e)) return 0;
+    if (!hole || !start) return fail(e, PRO_TK_BAD_INPUTS, "needs 'hole' (feature name) and 'start_plane'");
+    if (!get_num(p, "diameter", &dia, 1, e) || !get_num(p, "depth", &depth, 1, e)) return 0;
+    get_num(p, "variant", &variant, 0, e);
+    err = mo_cosmetic_thread(part, get_str(p, "name", NULL), hole, start, dia, depth, (int)variant, &id, &verified);
+    if (err != PRO_TK_NO_ERROR) return pro_fail(e, err, "cosmetic thread");
+    cJSON_AddNumberToObject(r, "feature_id", id);
+    cJSON_AddBoolToObject(r, "direction_verified", verified);
+    mo_visit_dims(part, id, dim_json_cb, cJSON_AddArrayToObject(r, "dims"));
+    return 1;
+}
+
+/* Writes the feature's element tree to %TEMP%\creo_bridge_tree_<feature>.xml and returns the path. */
+static int cmd_dump_tree(const cJSON *p, cJSON *r, cmd_err *e)
+{
+    ProMdl part; ProError err; char path[600];
+    const char *feat = get_str(p, "feature", NULL), *td = getenv("TEMP");
+    if (!resolve_part(p, &part, e)) return 0;
+    if (!feat) return fail(e, PRO_TK_BAD_INPUTS, "missing 'feature' (name)");
+    snprintf(path, sizeof path, "%s\\creo_bridge_tree_%s.xml", td ? td : ".", feat);
+    if ((err = mo_feature_dump_tree(part, feat, path)) != PRO_TK_NO_ERROR) return pro_fail(e, err, "dump tree");
+    cJSON_AddStringToObject(r, "path", path);
+    return 1;
+}
+
+static int cmd_dimension_list(const cJSON *p, cJSON *r, cmd_err *e)
+{
+    ProMdl part; double fid = -1; ProError err;
+    if (!resolve_part(p, &part, e)) return 0;
+    get_num(p, "feature_id", &fid, 0, e);
+    err = mo_visit_dims(part, (int)fid, dim_json_cb, cJSON_AddArrayToObject(r, "dims"));
+    if (err != PRO_TK_NO_ERROR) return pro_fail(e, err, "list dimensions");
+    return 1;
+}
+
+static int cmd_dimension_set(const cJSON *p, cJSON *r, cmd_err *e)
+{
+    ProMdl part; double v; mo_dim_info d; ProError err;
+    const char *sym = get_str(p, "symbol", NULL);
+    int has_v = cJSON_IsNumber(cJSON_GetObjectItemCaseSensitive(p, "value"));
+    if (!resolve_part(p, &part, e)) return 0;
+    if (!sym) return fail(e, PRO_TK_BAD_INPUTS, "missing 'symbol'");
+    if (has_v) get_num(p, "value", &v, 1, e);
+    err = mo_dim_set(part, sym, has_v ? &v : NULL, get_str(p, "rename", NULL), &d);
+    if (err != PRO_TK_NO_ERROR) return pro_fail(e, err, "set dimension");
+    dim_json_cb(&d, cJSON_AddArrayToObject(r, "dims"));
+    return 1;
+}
+
+static void line_json_cb(const char *line, void *data)
+{
+    cJSON_AddItemToArray((cJSON *)data, cJSON_CreateString(line));
+}
+
+static int cmd_relations(const cJSON *p, cJSON *r, cmd_err *e)
+{
+    ProMdl part; ProError err;
+    const cJSON *set = cJSON_GetObjectItemCaseSensitive(p, "set"), *it;
+    const char **lines = NULL;
+    int n = 0;
+    if (!resolve_part(p, &part, e)) return 0;
+    if (set) {
+        if (!cJSON_IsArray(set)) return fail(e, PRO_TK_BAD_INPUTS, "'set' must be an array of relation strings");
+        lines = (const char **)calloc((size_t)cJSON_GetArraySize(set) + 1, sizeof(char *));
+        cJSON_ArrayForEach(it, set) {
+            if (!cJSON_IsString(it)) { free(lines); return fail(e, PRO_TK_BAD_INPUTS, "relations must be strings"); }
+            lines[n++] = it->valuestring;
+        }
+    }
+    err = mo_relations(part, set != NULL, lines, n, line_json_cb, cJSON_AddArrayToObject(r, "relations"));
+    free(lines);
+    if (err != PRO_TK_NO_ERROR) return pro_fail(e, err, "relations");
+    return 1;
+}
+
+static int cmd_view_fit(const cJSON *p, cJSON *r, cmd_err *e)
+{
+    ProMdl part; ProError err;
+    if (!resolve_part(p, &part, e)) return 0;
+    if ((err = mo_fit_view(part)) != PRO_TK_NO_ERROR) return pro_fail(e, err, "fit view");
+    cJSON_AddBoolToObject(r, "fitted", 1);
+    return 1;
+}
+
+static int cmd_config(const cJSON *p, cJSON *r, cmd_err *e)
+{
+    char val[1024];
+    const char *name = get_str(p, "name", NULL), *nv = get_str(p, "value", NULL);
+    ProError err;
+    if (!name) return fail(e, PRO_TK_BAD_INPUTS, "missing 'name'");
+    if (mo_config_get(name, val, sizeof val) == PRO_TK_NO_ERROR) cJSON_AddStringToObject(r, "old_value", val);
+    if (nv) {
+        if ((err = mo_config_set(name, nv)) != PRO_TK_NO_ERROR) return pro_fail(e, err, "config");
+        if ((err = mo_config_get(name, val, sizeof val)) != PRO_TK_NO_ERROR) return pro_fail(e, err, "config");
+    } else if ((err = mo_config_get(name, val, sizeof val)) != PRO_TK_NO_ERROR) {
+        return pro_fail(e, err, "config");
+    }
+    cJSON_AddStringToObject(r, "value", val);
+    return 1;
 }
 
 static int cmd_extrude(const cJSON *p, cJSON *r, cmd_err *e) { return sketched(p, r, e, 0); }
@@ -333,6 +522,13 @@ static const struct { const char *name; cmd_fn fn; } COMMANDS[] = {
     { "feature.revolve", cmd_revolve },
     { "feature.status", cmd_feature_status },
     { "feature.delete", cmd_feature_delete },
+    { "feature.cosmetic_thread", cmd_cosmetic_thread },
+    { "dimension.list", cmd_dimension_list },
+    { "dimension.set", cmd_dimension_set },
+    { "part.relations", cmd_relations },
+    { "view.fit", cmd_view_fit },
+    { "session.config", cmd_config },
+    { "feature.dump_tree", cmd_dump_tree },
 };
 
 /* ------------------------------------------------------------------------ */

@@ -9,6 +9,7 @@ description = "MCP server and tooling that let an AI rebuild Creo Parametric par
 requires-python = ">=3.11"
 dependencies = [
     "pydantic>=2.6",
+    "mcp>=2.3,<3",
 ]
 
 [project.optional-dependencies]
@@ -17,6 +18,7 @@ dev = ["pytest>=8"]
 [project.scripts]
 creo-plan-from-customer = "creo_mcp_sm.adapters.customer_json:main"
 creo-build-plan = "creo_mcp_sm.builder:main"
+creo-mcp-sm = "creo_mcp_sm.server:main"
 
 [tool.setuptools.packages.find]
 include = ["creo_mcp_sm*"]

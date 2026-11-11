@@ -58,6 +58,50 @@ Build a Model Plan in Creo. Needs Creo running with `creo_bridge` started: regis
 .\.venv\Scripts\creo-build-plan work\<name>_model_plan.json -o work\<name>_build_report.json
 ```
 
+By default every sketch carries named design-intent dimensions: step diameters and shoulder positions (`SHAFT_REVOLVE_DIA1`, `..._POS1`), across-flats (`..._AF`), hole diameter and position (`..._DIA`, `..._POS`), and slot width (`..._W`). Autodim adds the remaining dimensions. While each sketch is solved, `default_dec_places` is raised to 8, so autodim doesn't round the geometry. A shift guard checks this.
+- Mirror pairs are dimensioned from their shared mirror plane and tied together with relations (`RADIAL_M6_4_POS = RADIAL_M6_1_POS`).
+- If a dimensioned sketch fails, that feature is rebuilt with a rigid sketch, which has no dimensions. `--rigid` builds the whole part that way.
+- Tapped holes get an optional cosmetic thread step. **Parked:** Creo creates the thread feature, but it fails to regenerate. If that happens, the step is skipped and its start datum is removed. The thread data stays in the Model Plan. The planned next step is to compare against a thread created by hand, using `feature.dump_tree`.
+- After the build, the view is reset to the default orientation and refitted.
+
+### MCP server (creo-mcp-sm)
+
+`.mcp.json` registers the server for Claude Code (`.venv\Scripts\python -m creo_mcp_sm.server`, stdio). Tools:
+
+| Tool | Purpose |
+|---|---|
+| `creo_status` | Is Creo running with creo_bridge started? Lists bridge commands |
+| `customer_json_to_plan` | Customer feature-list JSON → Model Plan (saved to `work/`), with checks and ambiguities |
+| `check_model_plan` | Validate a plan file or inline JSON and show the bridge steps and expected volume/bbox |
+| `build_model_plan` | Build in Creo and verify; returns named dimensions and relations; `close_after` for test builds |
+| `list_features`, `measure_part`, `close_part` | Inspect and clean up |
+| `bridge_command` | Any raw bridge command (advanced) |
+| `get_model_plan_schema` | JSON Schema of the Model Plan (also resource `creo://schemas/model-plan`) |
+
+The server writes files only inside the project root (`CREO_MCP_SM_ROOT`, default: the current directory).
+
+### creo-bridge commands
+
+| Group | Commands |
+|---|---|
+| bridge, session | `bridge.ping`, `session.config` (get/set config options), `view.fit` |
+| part | `part.create`, `part.close`, `part.measure`, `part.features`, `part.relations` |
+| datum | `datum.offset_plane`, `datum.plane_info` |
+| feature | `feature.extrude`, `feature.revolve`, `feature.cosmetic_thread`, `feature.status`, `feature.delete` |
+| dimension | `dimension.list`, `dimension.set` (value and/or rename) |
+
+Sketches take 3D points in part coordinates. `solve_mode` is `rigid` (the default for raw calls) or `autodim`. Optional `dims` adds explicit dimensions: `{type: line_line|line_point|pnt_pnt|dia|rad|..., refs: [{ent: i} | {ref: k}], diameter?, value?, place?}`. `dec_places` sets the rounding precision used while solving.
+
+### Start creo_bridge automatically
+
+```powershell
+.\scripts\install_bridge_autoload.ps1          # dry run: shows the line it would add
+.\scripts\install_bridge_autoload.ps1 -Apply   # adds toolkit_registry_file to C:\Users\Public\Documents\config.pro (with backup)
+.\scripts\install_bridge_autoload.ps1 -Remove -Apply
+```
+
+To rebuild the DLL, you still have to Stop creo_bridge first (Auxiliary Applications), because Creo locks the file.
+
 Regenerate the JSON Schema files in `schemas/` after changing the pydantic models:
 
 ```powershell

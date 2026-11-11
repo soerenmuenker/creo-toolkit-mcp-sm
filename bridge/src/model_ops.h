@@ -70,10 +70,29 @@ typedef struct {
     double radius;    /* circle                                          */
 } mo_entity;
 
+/* Explicit sketch dimension (ProSecdimCreate). Each reference is an input
+ * entity (index into ents) or one of the projected sketch references. */
+#define MO_DIM_MAX_REFS 3
+typedef struct {
+    int type;                   /* ProSecdimType */
+    int n_refs;
+    int ent[MO_DIM_MAX_REFS];   /* entity index, or reference index if is_ref */
+    int is_ref[MO_DIM_MAX_REFS];
+    int pt[MO_DIM_MAX_REFS];    /* ProSectionPointType */
+    int has_place;
+    double place[3];            /* placement point (model coordinates) */
+    int has_value;
+    double value;               /* value to set; otherwise measured from the geometry */
+    int diameter;               /* show a line-line / line-point dim as a diameter (revolve) */
+} mo_dim;
+
 typedef struct {
     const char *plane;          /* datum plane to sketch on */
     const mo_entity *ents;
     int n_ents;
+    const mo_dim *dims;         /* explicit dimensions (AUTODIM mode only) */
+    int n_dims;
+    int dec_places;             /* > 0: default_dec_places while solving (autodim rounds to it) */
     double epsilon;             /* sketcher snapping tolerance; <= 0 -> MO_SKETCH_EPSILON */
     double max_shift;           /* allowed solver displacement of input geometry (mm); <= 0 -> MO_MAX_SHIFT */
     int solve_mode;             /* MO_SOLVE_* */
@@ -85,9 +104,10 @@ typedef struct {
 
 /* How the section is solved after the entities are added:
  *  RIGID          sketch csys + ProSectionSolveRigid + regenerate (coordinates fixed; DEFAULT)
- *  AUTODIM        autodim + regenerate (PTC UtilSect.c). Autodim rounds its dimension
- *                 values to 2 decimals, so geometry moves (e.g. hexagon 18.4752 -> 18.48);
- *                 the shift guard rejects that.
+ *  AUTODIM        explicit dims + autodim + regenerate (PTC UtilSect.c). Autodim rounds
+ *                 dimension values to sketcher_dec_places (default 2), so geometry moves
+ *                 (e.g. hexagon 18.4752 -> 18.48) unless dec_places is raised; the shift
+ *                 guard rejects any movement.
  *  RIGID_AUTODIM  sketch csys + SolveRigid + autodim + regenerate */
 enum { MO_SOLVE_RIGID = 0, MO_SOLVE_AUTODIM = 1, MO_SOLVE_RIGID_AUTODIM = 2 };
 
@@ -104,6 +124,8 @@ typedef struct {
     int worst_entity;           /* index of the entity with max_point_shift (-1 = none) */
     int n_dims;                 /* section dimensions after regenerate (values in dims[]) */
     double dims[32];
+    int dim_types[32];          /* ProSecdimType of dims[] */
+    int n_explicit;             /* explicit dimensions created */
 } mo_sketch_info;
 
 /* ---- solid features ------------------------------------------------- */
@@ -123,5 +145,51 @@ ProError mo_extrude(ProMdl part, const char *name, const mo_sketch *sk, double d
 /* Revolve about the sketch's first centerline, `angle` degrees (symmetric). */
 ProError mo_revolve(ProMdl part, const char *name, const mo_sketch *sk, double angle,
                     const mo_solid_opts *opts, int *feat_id, mo_sketch_info *info);
+
+/* ---- cosmetic thread ------------------------------------------------ */
+
+/* Simple (non-standard) cosmetic thread on the cylindrical surface of the
+ * feature `hole_feature` (by name), starting at datum plane `start_plane`,
+ * major diameter `diameter`, blind `depth`. The depth direction is chosen so
+ * that the thread lies inside the hole (both directions are tried).
+ * verified: 1 if the thread's extent was checked against the hole surface. */
+ProError mo_cosmetic_thread(ProMdl part, const char *name, const char *hole_feature,
+                            const char *start_plane, double diameter, double depth,
+                            int variant, int *feat_id, int *verified);
+
+/* Writes a feature's element tree (by feature name) as XML to path. */
+ProError mo_feature_dump_tree(ProMdl part, const char *feature, const char *path);
+
+/* ---- dimensions / relations ----------------------------------------- */
+
+typedef struct {
+    int id;
+    int feat_id;
+    char symbol[32];
+    double value;
+    int type;                   /* ProDimensiontype */
+} mo_dim_info;
+
+typedef void (*mo_dim_cb)(const mo_dim_info *d, void *data);
+/* Dimensions of one feature (feat_id >= 0) or of all features (feat_id < 0). */
+ProError mo_visit_dims(ProMdl part, int feat_id, mo_dim_cb cb, void *data);
+
+/* Finds a dimension by symbol (e.g. "d12"); sets its value and/or renames it.
+ * Regenerates the part when the value changed. */
+ProError mo_dim_set(ProMdl part, const char *symbol, const double *value,
+                    const char *new_symbol, mo_dim_info *out);
+
+/* Part relations: replaces them with `lines` (n >= 0) when set != 0, then
+ * regenerates; always returns the current relations via cb. */
+typedef void (*mo_line_cb)(const char *line, void *data);
+ProError mo_relations(ProMdl part, int set, const char **lines, int n, mo_line_cb cb, void *data);
+
+/* ---- session -------------------------------------------------------- */
+
+/* Default orientation + refit in the part's window. */
+ProError mo_fit_view(ProMdl part);
+
+ProError mo_config_get(const char *name, char *value, size_t cap);
+ProError mo_config_set(const char *name, const char *value);
 
 #endif

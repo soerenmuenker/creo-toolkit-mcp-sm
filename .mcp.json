@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "creo-mcp-sm": {
+      "type": "stdio",
+      "command": ".venv/Scripts/python.exe",
+      "args": ["-m", "creo_mcp_sm.server"],
+      "env": {}
+    }
+  }
+}
