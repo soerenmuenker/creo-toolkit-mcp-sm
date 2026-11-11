@@ -33,6 +33,13 @@ $buildType = if ($Debug) { "Debug" } else { "Release" }
 $buildDir  = Join-Path $repo "build\bridge-$($buildType.ToLower())"
 if ($Clean -and (Test-Path $buildDir)) { Remove-Item -Recurse -Force $buildDir }
 
+# Creo locks creo_bridge.dll while the app is running - fail early with a clear hint
+$dll = Join-Path $buildDir "creo_bridge.dll"
+if (Test-Path $dll) {
+    try { [IO.File]::Open($dll, 'Open', 'ReadWrite', 'None').Close() }
+    catch { throw "creo_bridge.dll is in use by Creo. Stop 'creo_bridge' in Creo (Auxiliary Applications -> Stop), then build again." }
+}
+
 # (quoted: PowerShell does not expand $vars inside unquoted -D... arguments)
 cmake -S (Join-Path $repo "bridge") -B $buildDir -G Ninja "-DCMAKE_BUILD_TYPE=$buildType"
 if ($LASTEXITCODE -ne 0) { throw "CMake configure failed." }

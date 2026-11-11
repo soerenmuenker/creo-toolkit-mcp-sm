@@ -29,20 +29,41 @@ if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-# Shared settings for all Toolkit executables (flags taken from PTC's make_simple_async)
+# Compile settings shared by all Toolkit code (flags from PTC's make_* files)
 add_library(protk_settings INTERFACE)
 target_include_directories(protk_settings INTERFACE "${PROTK_INCLUDE}")
-target_compile_definitions(protk_settings INTERFACE PRO_MACHINE=36 PRO_OS=4 _WSTDIO_DEFINED)
+target_compile_definitions(protk_settings INTERFACE PRO_MACHINE=36 PRO_OS=4 _WSTDIO_DEFINED _CRT_SECURE_NO_WARNINGS)
 target_compile_options(protk_settings INTERFACE /GS /fp:precise)
-target_link_libraries(protk_settings INTERFACE
+
+set(PROTK_SYSLIBS kernel32 user32 wsock32 advapi32 mpr winspool netapi32 psapi gdi32 shell32 comdlg32 ole32 ws2_32)
+
+# ---------------------------------------------------------------------------
+# creo_bridge.dll - loaded by Creo via protk.dat (PTC make_install "dll" target)
+# ---------------------------------------------------------------------------
+add_library(creo_bridge SHARED
+  src/creo_bridge_dll.c
+  src/model_ops.c
+  src/server_win.c)
+target_link_libraries(creo_bridge PRIVATE protk_settings
+  "${PROTK_LIBDIR}/protk_dll_NU.lib"
+  "${PROTK_LIBDIR}/ucore.lib"
+  "${PROTK_LIBDIR}/udata.lib"
+  ${PROTK_SYSLIBS})
+# Creo looks up these two entry points by name
+target_link_options(creo_bridge PRIVATE /EXPORT:user_initialize /EXPORT:user_terminate)
+
+# protk.dat next to the DLL, with absolute paths -> register this file in Creo
+file(TO_NATIVE_PATH "${CMAKE_CURRENT_BINARY_DIR}/creo_bridge.dll" BRIDGE_DLL_PATH)
+file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/text" BRIDGE_TEXT_DIR)
+configure_file(protk.dat.in "${CMAKE_CURRENT_BINARY_DIR}/protk.dat" @ONLY NEWLINE_STYLE CRLF)
+
+# ---------------------------------------------------------------------------
+# Phase 0 async spike (kept for reference; async connect times out on this setup)
+# ---------------------------------------------------------------------------
+add_executable(spike_extrude spike/spike_extrude.c)
+target_link_libraries(spike_extrude PRIVATE protk_settings
   "${PROTK_LIBDIR}/protoolkit_NU.lib"
   "${PROTK_LIBDIR}/pt_asynchronous.lib"   # ProEngineerConnect/Disconnect (as in PTC make_async)
   "${PROTK_LIBDIR}/ucore.lib"
   "${PROTK_LIBDIR}/udata.lib"
-  kernel32 user32 wsock32 advapi32 mpr winspool netapi32 psapi gdi32 shell32 comdlg32 ole32 ws2_32)
-
-# ---------------------------------------------------------------------------
-# Phase 0 spike: connect to a running Creo, create a part, add one extrude.
-# ---------------------------------------------------------------------------
-add_executable(spike_extrude spike/spike_extrude.c)
-target_link_libraries(spike_extrude PRIVATE protk_settings)
+  ${PROTK_SYSLIBS})
