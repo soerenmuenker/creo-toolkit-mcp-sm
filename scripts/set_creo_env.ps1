@@ -17,8 +17,12 @@ $env:OTK_ROOT          = Join-Path $commonFiles "otk"
 # The async creo-bridge needs this to connect to a running Creo session.
 $env:PRO_COMM_MSG_EXE  = Join-Path $commonFiles "x86e_win64\obj\pro_comm_msg.exe"
 
+# Toolkit executables need Creo's runtime DLLs (e.g. ICU ucore68.dll / udata68.dll).
+$creoLib = Join-Path $commonFiles "x86e_win64\lib"
+if (($env:PATH -split ";") -notcontains $creoLib) { $env:PATH = "$creoLib;$env:PATH" }
+
 $missing = @()
-foreach ($p in @($env:PROTOOLKIT_ROOT, $env:OTK_ROOT, $env:PRO_COMM_MSG_EXE)) {
+foreach ($p in @($env:PROTOOLKIT_ROOT, $env:OTK_ROOT, $env:PRO_COMM_MSG_EXE, (Join-Path $creoLib "ucore68.dll"))) {
     if (-not (Test-Path $p)) { $missing += $p }
 }
 
