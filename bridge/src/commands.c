@@ -12,6 +12,9 @@
 #include "ProMdl.h"
 #include "ProSecdimType.h"
 #include "ProSurfacedata.h"
+#include "ProAnnotation.h"
+#include "ProGtol.h"
+#include "ProDimension.h"
 
 #include "commands.h"
 #include "model_ops.h"
@@ -253,7 +256,7 @@ static const char *COMMAND_NAMES[] = {
     "datum.offset_plane", "datum.plane_info",
     "feature.extrude", "feature.revolve", "feature.status", "feature.delete",
     "feature.cosmetic_thread", "dimension.list", "dimension.set", "part.relations",
-    "view.fit", "session.config", "feature.dump_tree", "geometry.surfaces", "view.snapshot", NULL };
+    "view.fit", "session.config", "feature.dump_tree", "geometry.surfaces", "view.snapshot", "selection.get", "annotation.list", NULL };
 
 static int cmd_ping(const cJSON *p, cJSON *r, cmd_err *e)
 {
@@ -468,6 +471,203 @@ static int cmd_snapshot(const cJSON *p, cJSON *r, cmd_err *e)
     return 1;
 }
 
+static const char *sel_type_name(int t)
+{
+    switch (t) {
+    case PRO_SURFACE:       return "surface";
+    case PRO_EDGE:          return "edge";
+    case PRO_FEATURE:       return "feature";
+    case PRO_DIMENSION:     return "dimension";
+    case PRO_REF_DIMENSION: return "ref_dimension";
+    case PRO_AXIS:          return "axis";
+    case PRO_CSYS:          return "csys";
+    case PRO_POINT:         return "point";
+    case PRO_CURVE:         return "curve";
+    case PRO_QUILT:         return "quilt";
+    case PRO_GTOL:          return "gtol";
+    case PRO_NOTE:          return "note";
+    case PRO_SET_DATUM_TAG: return "datum_tag";
+    case PRO_SURF_FIN:      return "surface_finish";
+    case PRO_SYMBOL_INSTANCE: return "symbol";
+    default:                return "other";
+    }
+}
+
+static const char *gtol_type_name(int t)
+{
+    switch (t) {
+    case PROGTOLTYPE_STRAIGHTNESS:    return "straightness";
+    case PROGTOLTYPE_FLATNESS:        return "flatness";
+    case PROGTOLTYPE_CIRCULAR:        return "circularity";
+    case PROGTOLTYPE_CYLINDRICAL:     return "cylindricity";
+    case PROGTOLTYPE_LINE:            return "line_profile";
+    case PROGTOLTYPE_SURFACE:         return "surface_profile";
+    case PROGTOLTYPE_ANGULAR:         return "angularity";
+    case PROGTOLTYPE_PERPENDICULAR:   return "perpendicularity";
+    case PROGTOLTYPE_PARALLEL:        return "parallelism";
+    case PROGTOLTYPE_POSITION:        return "position";
+    case PROGTOLTYPE_CONCENTRICITY:   return "concentricity";
+    case PROGTOLTYPE_SYMMETRY:        return "symmetry";
+    case PROGTOLTYPE_CIRCULAR_RUNOUT: return "circular_runout";
+    case PROGTOLTYPE_TOTAL_RUNOUT:    return "total_runout";
+    default:                          return "unknown";
+    }
+}
+
+static const char *annot_type_name(int t)
+{
+    switch (t) {
+    case PRO_DIMENSION:         return "dimension";
+    case PRO_REF_DIMENSION:     return "ref_dimension";
+    case PRO_GTOL:              return "gtol";
+    case PRO_NOTE:              return "note";
+    case PRO_SURF_FIN:          return "surface_finish";
+    case PRO_SYMBOL_INSTANCE:   return "symbol";
+    case PRO_SET_DATUM_TAG:     return "datum_tag";
+    case PRO_CUSTOM_ANNOTATION: return "custom";
+    default:                    return "other";
+    }
+}
+
+static const char *tol_type_name(int t)
+{
+    switch (t) {
+    case PRO_TOL_DEFAULT:             return "nominal";
+    case PRO_TOL_PLUS_MINUS:          return "plus_minus";
+    case PRO_TOL_LIMITS:              return "limits";
+    case PRO_TOL_PLUS_MINUS_SYM:      return "symmetric";
+    case PRO_DIM_TOL_SYM_SUPERSCRIPT: return "symmetric_superscript";
+    case PRO_DIM_TOL_BASIC:           return "basic";
+    default:                          return "other";
+    }
+}
+
+static const char *designate_name(int d)
+{
+    switch (d) {
+    case PRO_DESIGNATE_NONE:   return "none";
+    case PRO_DESIGNATE_SIMPLE: return "designated";
+    case PRO_DESIGNATE_CC:     return "control_characteristic";
+    default:                   return "unknown";
+    }
+}
+
+/* One annotation as JSON: type, designation, value/tolerance or gtol frame, references. */
+static cJSON *annot_to_json(const mo_annot_info *a)
+{
+    cJSON *o = cJSON_CreateObject(), *refs;
+    int i;
+    cJSON_AddStringToObject(o, "type", annot_type_name(a->type));
+    cJSON_AddNumberToObject(o, "id", a->id);
+    cJSON_AddNumberToObject(o, "element_id", a->elem_id);
+    cJSON_AddBoolToObject(o, "in_annotation_element", a->elem_id >= 0);
+    if (a->name[0]) cJSON_AddStringToObject(o, "name", a->name);
+    cJSON_AddStringToObject(o, "designation", designate_name(a->designate));
+    cJSON_AddNumberToObject(o, "feature_id", a->feat_id);
+    cJSON_AddStringToObject(o, "feature", a->feat_name);
+    if (a->type == PRO_DIMENSION || a->type == PRO_REF_DIMENSION) {
+        cJSON_AddStringToObject(o, "symbol", a->symbol);
+        cJSON_AddNumberToObject(o, "value", a->value);
+        cJSON_AddNumberToObject(o, "nominal", a->nominal);
+        if (a->tol_type) {
+            cJSON_AddStringToObject(o, "tolerance", tol_type_name(a->tol_type));
+            cJSON_AddNumberToObject(o, "tol_upper", a->tol_upper);
+            cJSON_AddNumberToObject(o, "tol_lower", a->tol_lower);
+        }
+    } else if (a->type == PRO_GTOL) {
+        cJSON *d = cJSON_CreateArray();
+        cJSON_AddStringToObject(o, "gtol", gtol_type_name(a->gtol_type));
+        cJSON_AddStringToObject(o, "value", a->gtol_value);
+        for (i = 0; i < 3; i++) if (a->datums[i][0]) cJSON_AddItemToArray(d, cJSON_CreateString(a->datums[i]));
+        cJSON_AddItemToObject(o, "datums", d);
+    }
+    if (a->text[0]) cJSON_AddStringToObject(o, "text", a->text);
+    refs = cJSON_AddArrayToObject(o, "references");
+    for (i = 0; i < a->n_refs; i++) {
+        cJSON *r = cJSON_CreateObject();
+        cJSON_AddStringToObject(r, "type", sel_type_name(a->refs[i].type));
+        cJSON_AddNumberToObject(r, "id", a->refs[i].id);
+        cJSON_AddNumberToObject(r, "feature_id", a->refs[i].feat_id);
+        cJSON_AddStringToObject(r, "feature", a->refs[i].feat_name);
+        cJSON_AddItemToArray(refs, r);
+    }
+    return o;
+}
+
+/* What the user picked in Creo. Surfaces and arc edges carry radius + diameter;
+ * dims_of_feature (default true) adds the owning feature's dimensions. */
+static void selection_json_cb(const mo_sel_info *s, void *data)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "type", sel_type_name(s->type));
+    cJSON_AddNumberToObject(o, "id", s->id);
+    cJSON_AddStringToObject(o, "model", s->model);
+    cJSON_AddNumberToObject(o, "feature_id", s->feat_id);
+    cJSON_AddStringToObject(o, "feature", s->feat_name);
+    if (s->type == PRO_SURFACE) {
+        cJSON *tmp = cJSON_CreateArray();
+        surface_json_cb(&s->srf, tmp);
+        cJSON_AddItemToObject(o, "surface", cJSON_DetachItemFromArray(tmp, 0));
+        cJSON_Delete(tmp);
+        if (s->srf.type == PRO_SRF_CYL) cJSON_AddNumberToObject(o, "diameter", 2 * s->srf.radius);
+    } else if (s->type == PRO_EDGE) {
+        cJSON_AddStringToObject(o, "curve", s->curve_type == PRO_ENT_LINE ? "line" :
+                                            s->curve_type == PRO_ENT_ARC ? "arc" : "other");
+        cJSON_AddNumberToObject(o, "length", s->length);
+        if (s->curve_type == PRO_ENT_ARC) {
+            cJSON_AddNumberToObject(o, "radius", s->radius);
+            cJSON_AddNumberToObject(o, "diameter", 2 * s->radius);
+            cJSON_AddNumberToObject(o, "arc_angle_deg", s->arc_angle);
+            cJSON_AddItemToObject(o, "center", vec3_json(s->center));
+        }
+    } else if (s->type == PRO_DIMENSION || s->type == PRO_REF_DIMENSION) {
+        cJSON_AddStringToObject(o, "symbol", s->dim.symbol);
+        cJSON_AddNumberToObject(o, "value", s->dim.value);
+        cJSON_AddNumberToObject(o, "dim_type", s->dim.type);
+    }
+    if (s->has_annot) cJSON_AddItemToObject(o, "annotation", annot_to_json(&s->annot));
+    cJSON_AddItemToArray((cJSON *)data, o);
+}
+
+static int cmd_selection(const cJSON *p, cJSON *r, cmd_err *e)
+{
+    ProError err;
+    cJSON *arr = cJSON_AddArrayToObject(r, "selection"), *it;
+    if ((err = mo_visit_selection(selection_json_cb, arr)) != PRO_TK_NO_ERROR) return pro_fail(e, err, "selection");
+    if (!get_bool(p, "dims_of_feature", 1)) return 1;
+    cJSON_ArrayForEach(it, arr) {
+        int fid = cJSON_GetObjectItemCaseSensitive(it, "feature_id")->valueint;
+        ProMdl part;
+        if (fid < 0 || mo_find_part(cJSON_GetObjectItemCaseSensitive(it, "model")->valuestring, &part) != PRO_TK_NO_ERROR)
+            continue;
+        mo_visit_dims(part, fid, dim_json_cb, cJSON_AddArrayToObject(it, "feature_dims"));
+    }
+    return 1;
+}
+
+typedef struct { cJSON *arr; int designated_only; } annot_out;
+
+static void annot_json_cb(const mo_annot_info *a, void *data)
+{
+    annot_out *out = (annot_out *)data;
+    if (out->designated_only && a->designate != PRO_DESIGNATE_SIMPLE && a->designate != PRO_DESIGNATE_CC) return;
+    cJSON_AddItemToArray(out->arr, annot_to_json(a));
+}
+
+/* PMI of the part. designated_only: keep only annotations designated (simple or as
+ * control characteristic). */
+static int cmd_annotations(const cJSON *p, cJSON *r, cmd_err *e)
+{
+    ProMdl part; ProError err;
+    annot_out out;
+    if (!resolve_part(p, &part, e)) return 0;
+    out.arr = cJSON_AddArrayToObject(r, "annotations");
+    out.designated_only = get_bool(p, "designated_only", 0);
+    if ((err = mo_visit_annotations(part, annot_json_cb, &out)) != PRO_TK_NO_ERROR) return pro_fail(e, err, "annotations");
+    cJSON_AddNumberToObject(r, "count", cJSON_GetArraySize(out.arr));
+    return 1;
+}
+
 static int cmd_dimension_list(const cJSON *p, cJSON *r, cmd_err *e)
 {
     ProMdl part; double fid = -1; ProError err;
@@ -588,6 +788,8 @@ static const struct { const char *name; cmd_fn fn; } COMMANDS[] = {
     { "feature.dump_tree", cmd_dump_tree },
     { "geometry.surfaces", cmd_surfaces },
     { "view.snapshot", cmd_snapshot },
+    { "selection.get", cmd_selection },
+    { "annotation.list", cmd_annotations },
 };
 
 /* ------------------------------------------------------------------------ */

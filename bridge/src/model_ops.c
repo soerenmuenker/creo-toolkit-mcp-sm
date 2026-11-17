@@ -35,6 +35,16 @@
 #include "ProView.h"
 #include "ProThread.h"
 #include "ProWstring.h"
+#include "ProSelbuffer.h"
+#include "ProEdge.h"
+#include "ProSurface.h"
+#include "ProCurvedata.h"
+#include "ProAnnotation.h"
+#include "ProAnnotationElem.h"
+#include "ProGtol.h"
+#include "ProNote.h"
+#include "ProReference.h"
+#include <wchar.h>
 
 #include "model_ops.h"
 
@@ -1489,52 +1499,62 @@ ProError mo_config_set(const char *name, const char *value)
 
 typedef struct { ProMdl part; mo_surface_cb cb; void *data; } srf_visit_ctx;
 
-static ProError surface_info_cb(ProSurface s, ProError status, ProAppData app)
+static void geomitem_feature(ProGeomitem *item, int *feat_id, char *feat_name)
 {
-    srf_visit_ctx *c = (srf_visit_ctx *)app;
+    ProFeature f;
+    ProName w;
+    *feat_id = -1;
+    if (ProGeomitemFeatureGet(item, &f) != PRO_TK_NO_ERROR) return;
+    *feat_id = f.id;
+    if (ProModelitemNameGet((ProModelitem *)&f, w) == PRO_TK_NO_ERROR) ProWstringToString(feat_name, w);
+}
+
+static void surface_fill(ProMdl part, ProSurface s, mo_surface_info *si)
+{
     ProGeomitemdata *gd = NULL;
     ProGeomitem item;
-    ProFeature f;
-    mo_surface_info si;
     int j;
 
-    memset(&si, 0, sizeof si);
-    si.feat_id = -1;
-    ProSurfaceIdGet(s, &si.id);
-    ProSurfaceAreaEval(s, &si.area);
-    if (ProSurfaceToGeomitem((ProSolid)c->part, s, &item) == PRO_TK_NO_ERROR &&
-        ProGeomitemFeatureGet(&item, &f) == PRO_TK_NO_ERROR) {
-        ProName w;
-        si.feat_id = f.id;
-        if (ProModelitemNameGet((ProModelitem *)&f, w) == PRO_TK_NO_ERROR) ProWstringToString(si.feat_name, w);
-    }
+    memset(si, 0, sizeof *si);
+    si->feat_id = -1;
+    ProSurfaceIdGet(s, &si->id);
+    ProSurfaceAreaEval(s, &si->area);
+    if (ProSurfaceToGeomitem((ProSolid)part, s, &item) == PRO_TK_NO_ERROR)
+        geomitem_feature(&item, &si->feat_id, si->feat_name);
     if (ProSurfaceDataGet(s, &gd) == PRO_TK_NO_ERROR && gd) {
         ProSurfacedata *sd = gd->data.p_surface_data;
-        si.type = (int)sd->type;
-        for (j = 0; j < 3; j++) { si.xyz_min[j] = sd->xyz_min[j]; si.xyz_max[j] = sd->xyz_max[j]; }
+        si->type = (int)sd->type;
+        for (j = 0; j < 3; j++) { si->xyz_min[j] = sd->xyz_min[j]; si->xyz_max[j] = sd->xyz_max[j]; }
         switch (sd->type) {
         case PRO_SRF_PLANE:
-            for (j = 0; j < 3; j++) { si.origin[j] = sd->srf_shape.plane.origin[j]; si.axis[j] = sd->srf_shape.plane.e3[j]; }
+            for (j = 0; j < 3; j++) { si->origin[j] = sd->srf_shape.plane.origin[j]; si->axis[j] = sd->srf_shape.plane.e3[j]; }
             break;
         case PRO_SRF_CYL:
-            for (j = 0; j < 3; j++) { si.origin[j] = sd->srf_shape.cylinder.origin[j]; si.axis[j] = sd->srf_shape.cylinder.e3[j]; }
-            si.radius = sd->srf_shape.cylinder.radius;
+            for (j = 0; j < 3; j++) { si->origin[j] = sd->srf_shape.cylinder.origin[j]; si->axis[j] = sd->srf_shape.cylinder.e3[j]; }
+            si->radius = sd->srf_shape.cylinder.radius;
             break;
         case PRO_SRF_CONE:
-            for (j = 0; j < 3; j++) { si.origin[j] = sd->srf_shape.cone.origin[j]; si.axis[j] = sd->srf_shape.cone.e3[j]; }
-            si.alpha = sd->srf_shape.cone.alpha;
+            for (j = 0; j < 3; j++) { si->origin[j] = sd->srf_shape.cone.origin[j]; si->axis[j] = sd->srf_shape.cone.e3[j]; }
+            si->alpha = sd->srf_shape.cone.alpha;
             break;
         case PRO_SRF_TORUS:
-            for (j = 0; j < 3; j++) { si.origin[j] = sd->srf_shape.torus.origin[j]; si.axis[j] = sd->srf_shape.torus.e3[j]; }
-            si.radius = sd->srf_shape.torus.radius1;
-            si.alpha = sd->srf_shape.torus.radius2;
+            for (j = 0; j < 3; j++) { si->origin[j] = sd->srf_shape.torus.origin[j]; si->axis[j] = sd->srf_shape.torus.e3[j]; }
+            si->radius = sd->srf_shape.torus.radius1;
+            si->alpha = sd->srf_shape.torus.radius2;
             break;
         default:
             break;
         }
-        unit3(si.axis);
+        unit3(si->axis);
         ProGeomitemdataFree(&gd);
     }
+}
+
+static ProError surface_info_cb(ProSurface s, ProError status, ProAppData app)
+{
+    srf_visit_ctx *c = (srf_visit_ctx *)app;
+    mo_surface_info si;
+    surface_fill(c->part, s, &si);
     c->cb(&si, c->data);
     return PRO_TK_NO_ERROR;
 }
@@ -1548,6 +1568,309 @@ ProError mo_visit_surfaces(ProMdl part, mo_surface_cb cb, void *data)
     if ((err = ProSolidRegenerate((ProSolid)part, PRO_REGEN_NO_FLAGS)) != PRO_TK_NO_ERROR) FAIL(err, "regenerate");
     err = ProSolidSurfaceVisit((ProSolid)part, surface_info_cb, NULL, (ProAppData)&c);
     if (err != PRO_TK_NO_ERROR && err != PRO_TK_E_NOT_FOUND) FAIL(err, "visit surfaces");
+    return PRO_TK_NO_ERROR;
+}
+
+static void edge_fill(ProGeomitem *item, mo_sel_info *si)
+{
+    ProEdge edge;
+    ProGeomitemdata *gd = NULL;
+    int j;
+    if (ProGeomitemToEdge(item, &edge) == PRO_TK_NO_ERROR) ProEdgeLengthEval(edge, &si->length);
+    if (ProGeomitemdataGet(item, &gd) != PRO_TK_NO_ERROR || !gd) return;
+    if (gd->obj_type == PRO_EDGE && gd->data.p_curve_data) {
+        ProCurvedata *cd = gd->data.p_curve_data;
+        si->curve_type = cd->arc.type;          /* every union member starts with its type */
+        if (cd->arc.type == PRO_ENT_ARC) {
+            si->radius = cd->arc.radius;
+            si->arc_angle = fabs(cd->arc.end_angle - cd->arc.start_angle) * 180.0 / M_PI;
+            for (j = 0; j < 3; j++) si->center[j] = cd->arc.origin[j];
+        }
+    }
+    ProGeomitemdataFree(&gd);
+}
+
+ProError mo_visit_selection(mo_sel_cb cb, void *data)
+{
+    ProSelection *sels = NULL;
+    ProError err;
+    int i, n = 0;
+
+    mo_last_error[0] = 0;
+    err = ProSelbufferSelectionsGet(&sels);
+    if (err == PRO_TK_E_NOT_FOUND || (err == PRO_TK_NO_ERROR && (ProArraySizeGet(sels, &n), n == 0))) {
+        if (sels) ProSelectionarrayFree(sels);
+        FAIL(PRO_TK_E_NOT_FOUND, "nothing is selected in Creo");
+    }
+    if (err != PRO_TK_NO_ERROR) FAIL(err, "selection buffer");
+
+    for (i = 0; i < n; i++) {
+        ProModelitem mi;
+        mo_sel_info si;
+        ProName w;
+        ProMdlName mw;
+        memset(&si, 0, sizeof si);
+        si.feat_id = -1;
+        if (ProSelectionModelitemGet(sels[i], &mi) != PRO_TK_NO_ERROR) continue;
+        si.type = (int)mi.type;
+        si.id = mi.id;
+        if (ProMdlMdlnameGet(mi.owner, mw) == PRO_TK_NO_ERROR) {
+            mw[sizeof si.model - 1] = 0;        /* model[] is 80 chars, names can be longer */
+            ProWstringToString(si.model, mw);
+        }
+        switch (mi.type) {
+        case PRO_SURFACE: {
+            ProSurface s;
+            if (ProGeomitemToSurface((ProGeomitem *)&mi, &s) == PRO_TK_NO_ERROR) surface_fill(mi.owner, s, &si.srf);
+            si.feat_id = si.srf.feat_id;
+            memcpy(si.feat_name, si.srf.feat_name, sizeof si.feat_name);
+            break;
+        }
+        case PRO_EDGE:
+            geomitem_feature((ProGeomitem *)&mi, &si.feat_id, si.feat_name);
+            edge_fill((ProGeomitem *)&mi, &si);
+            break;
+        case PRO_FEATURE:
+            si.feat_id = mi.id;
+            if (ProModelitemNameGet(&mi, w) == PRO_TK_NO_ERROR) ProWstringToString(si.feat_name, w);
+            break;
+        case PRO_DIMENSION:
+        case PRO_REF_DIMENSION:
+            dim_fill((ProDimension *)&mi, -1, &si.dim);
+            mo_annotation_info(&mi, &si.annot);
+            si.has_annot = 1;
+            break;
+        case PRO_GTOL:
+        case PRO_NOTE:
+        case PRO_SET_DATUM_TAG:
+        case PRO_SURF_FIN:
+        case PRO_SYMBOL_INSTANCE:
+            mo_annotation_info(&mi, &si.annot);
+            si.has_annot = 1;
+            break;
+        default:
+            if (ProModelitemNameGet(&mi, w) == PRO_TK_NO_ERROR) ProWstringToString(si.feat_name, w);
+            break;
+        }
+        cb(&si, data);
+    }
+    ProSelectionarrayFree(sels);
+    return PRO_TK_NO_ERROR;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Annotations (PMI)                                                        */
+/* ------------------------------------------------------------------------ */
+
+/* Wide string -> char buffer of size cap, truncated (UTF-8 can take 3 bytes per char). */
+static void wcopy(char *dst, size_t cap, const wchar_t *src)
+{
+    wchar_t tmp[512];
+    size_t n = (cap - 1) / 3;
+    dst[0] = 0;
+    if (!src) return;
+    if (n > 511) n = 511;
+    wcsncpy(tmp, src, n);
+    tmp[n] = 0;
+    ProWstringToString(dst, tmp);
+}
+
+static void item_name(ProModelitem *mi, char *dst, size_t cap)
+{
+    ProName w;
+    dst[0] = 0;
+    if (ProModelitemNameGet(mi, w) == PRO_TK_NO_ERROR) wcopy(dst, cap, w);
+}
+
+/* Fills a->refs from a reference array (and frees it). */
+static void refs_fill(ProAnnotationReference *refs, mo_annot_info *a)
+{
+    int i, n = 0;
+    if (!refs) return;
+    ProArraySizeGet(refs, &n);
+    for (i = 0; i < n && a->n_refs < MO_ANNOT_MAX_REFS; i++) {
+        ProType t; int id; ProMdl owner; ProModelitem mi;
+        ProReference r = refs[i].object.reference;
+        if (refs[i].type != PRO_ANNOT_REF_SINGLE) continue;
+        if (ProReferenceTypeGet(r, &t) != PRO_TK_NO_ERROR || ProReferenceIdGet(r, &id) != PRO_TK_NO_ERROR) continue;
+        a->refs[a->n_refs].type = (int)t;
+        a->refs[a->n_refs].id = id;
+        a->refs[a->n_refs].feat_id = -1;
+        if (ProReferenceOwnerGet(r, &owner) == PRO_TK_NO_ERROR &&
+            ProModelitemInit(owner, id, t, &mi) == PRO_TK_NO_ERROR) {
+            if (t == PRO_FEATURE) {
+                a->refs[a->n_refs].feat_id = id;
+                item_name(&mi, a->refs[a->n_refs].feat_name, sizeof a->refs[0].feat_name);
+            } else {
+                ProFeature f;
+                if (ProGeomitemFeatureGet((ProGeomitem *)&mi, &f) == PRO_TK_NO_ERROR) {
+                    a->refs[a->n_refs].feat_id = f.id;
+                    item_name((ProModelitem *)&f, a->refs[a->n_refs].feat_name, sizeof a->refs[0].feat_name);
+                }
+            }
+        }
+        a->n_refs++;
+    }
+    ProAnnotationreferencearrayFree(refs);
+}
+
+/* Type, name, designation and type-specific content of one annotation. */
+static void annot_fill(ProAnnotation *an, mo_annot_info *a)
+{
+    ProDesignateType des;
+    ProError err;
+
+    a->type = (int)an->type;
+    a->id = an->id;
+    item_name((ProModelitem *)an, a->name, sizeof a->name);
+    err = ProAnnotationDesignateGet(an, &des);
+    if (err == PRO_TK_NO_ERROR) a->designate = (int)des;
+    else if (err == PRO_TK_E_NOT_FOUND) a->designate = PRO_DESIGNATE_NONE;   /* not in an annotation element */
+
+    switch (an->type) {
+    case PRO_DIMENSION:
+    case PRO_REF_DIMENSION: {
+        mo_dim_info d;
+        ProDimToleranceType tt;
+        dim_fill((ProDimension *)an, a->feat_id, &d);
+        memcpy(a->symbol, d.symbol, sizeof a->symbol);
+        a->value = d.value;
+        a->nominal = d.value;
+        ProDimensionNomvalueGet((ProDimension *)an, &a->nominal);
+        if (ProDimensionToltypeGet((ProDimension *)an, &tt) == PRO_TK_NO_ERROR) {
+            a->tol_type = (int)tt;
+            ProDimensionToleranceGet((ProDimension *)an, &a->tol_upper, &a->tol_lower);
+        }
+        break;
+    }
+    case PRO_GTOL: {
+        ProGtolType gt;
+        wchar_t *w = NULL, *p = NULL, *s = NULL, *t = NULL;
+        if (ProGtolTypeGet((ProGtol *)an, &gt) == PRO_TK_NO_ERROR) a->gtol_type = (int)gt;
+        if (ProGtolValueStringGet((ProGtol *)an, &w) == PRO_TK_NO_ERROR && w) {
+            wcopy(a->gtol_value, sizeof a->gtol_value, w);
+            ProWstringFree(w);
+        }
+        if (ProGtolDatumReferencesGet((ProGtol *)an, &p, &s, &t) == PRO_TK_NO_ERROR) {
+            if (p) { wcopy(a->datums[0], sizeof a->datums[0], p); ProWstringFree(p); }
+            if (s) { wcopy(a->datums[1], sizeof a->datums[1], s); ProWstringFree(s); }
+            if (t) { wcopy(a->datums[2], sizeof a->datums[2], t); ProWstringFree(t); }
+        }
+        if (!a->name[0] && ProGtolNameGet((ProGtol *)an, &w) == PRO_TK_NO_ERROR && w) {
+            wcopy(a->name, sizeof a->name, w);
+            ProWstringFree(w);
+        }
+        break;
+    }
+    case PRO_NOTE: {
+        wchar_t **lines = NULL;
+        int i, n = 0;
+        if (ProNoteTextGet((ProNote *)an, PRODISPMODE_NUMERIC, &lines) == PRO_TK_NO_ERROR && lines) {
+            ProArraySizeGet(lines, &n);
+            for (i = 0; i < n; i++) {
+                size_t len = strlen(a->text);
+                if (len + 2 >= sizeof a->text) break;
+                if (i) a->text[len++] = '\n';
+                wcopy(a->text + len, sizeof a->text - len, lines[i]);
+            }
+            ProWstringproarrayFree(lines);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void mo_annotation_info(ProModelitem *item, mo_annot_info *a)
+{
+    ProAnnotationReference *refs = NULL;
+    memset(a, 0, sizeof *a);
+    a->elem_id = -1;
+    a->feat_id = -1;
+    a->designate = -1;
+    annot_fill((ProAnnotation *)item, a);
+    if (item->type == PRO_GTOL && ProGtolReferencesGet((ProGtol *)item, &refs) == PRO_TK_NO_ERROR) refs_fill(refs, a);
+}
+
+/* Annotations already reported through an annotation element (type, id). */
+typedef struct { mo_annot_cb cb; void *data; int *seen; int n_seen, cap_seen; } annot_ctx;
+
+static void mark_seen(annot_ctx *c, int type, int id)
+{
+    if (c->n_seen + 2 > c->cap_seen) {
+        int *grown = (int *)realloc(c->seen, sizeof(int) * (size_t)(c->cap_seen = c->cap_seen * 2 + 64));
+        if (!grown) return;
+        c->seen = grown;
+    }
+    c->seen[c->n_seen++] = type;
+    c->seen[c->n_seen++] = id;
+}
+
+static int was_seen(const annot_ctx *c, int type, int id)
+{
+    int i;
+    for (i = 0; i + 1 < c->n_seen; i += 2) if (c->seen[i] == type && c->seen[i + 1] == id) return 1;
+    return 0;
+}
+
+static ProError annot_visit_cb(ProAnnotationElem *el, ProError status, ProAppData app)
+{
+    annot_ctx *c = (annot_ctx *)app;
+    mo_annot_info a;
+    ProAnnotation an;
+    ProFeature f;
+    ProAnnotationReference *refs = NULL;
+
+    memset(&a, 0, sizeof a);
+    a.elem_id = el->id;
+    a.feat_id = -1;
+    a.designate = -1;
+    if (ProAnnotationelemFeatureGet(el, &f) == PRO_TK_NO_ERROR) {
+        a.feat_id = f.id;
+        item_name((ProModelitem *)&f, a.feat_name, sizeof a.feat_name);
+    }
+    if (ProAnnotationelemAnnotationGet(el, &an) != PRO_TK_NO_ERROR) {
+        ProAnnotationType t;
+        if (ProAnnotationelemTypeGet(el, &t) == PRO_TK_NO_ERROR) a.type = (int)t;
+        c->cb(&a, c->data);
+        return PRO_TK_NO_ERROR;
+    }
+    annot_fill(&an, &a);
+    mark_seen(c, an.type, an.id);
+    if (ProAnnotationelemReferencesCollect(el, PRO_ANNOTATION_REF_ALL, PRO_ANNOT_REF_FROM_ALL, &refs) == PRO_TK_NO_ERROR)
+        refs_fill(refs, &a);
+    c->cb(&a, c->data);
+    return PRO_TK_NO_ERROR;
+}
+
+/* Gtols / notes that live outside annotation elements (legacy, or created without one). */
+static ProError loose_annot_cb(ProModelitem *item, ProError status, ProAppData app)
+{
+    annot_ctx *c = (annot_ctx *)app;
+    mo_annot_info a;
+    if (was_seen(c, item->type, item->id)) return PRO_TK_NO_ERROR;
+    mo_annotation_info(item, &a);
+    c->cb(&a, c->data);
+    return PRO_TK_NO_ERROR;
+}
+
+ProError mo_visit_annotations(ProMdl part, mo_annot_cb cb, void *data)
+{
+    annot_ctx c;
+    ProError err;
+    mo_last_error[0] = 0;
+    memset(&c, 0, sizeof c);
+    c.cb = cb; c.data = data;
+    err = ProSolidAnnotationelemsVisit((ProSolid)part, annot_visit_cb, NULL, (ProAppData)&c);
+    if (err != PRO_TK_NO_ERROR && err != PRO_TK_E_NOT_FOUND) {
+        free(c.seen);
+        if (err == PRO_TK_NO_LICENSE) FAIL(err, "annotations need the 'TOOLKIT for 3D Drawings' license");
+        FAIL(err, "visit annotations");
+    }
+    ProMdlGtolVisit(part, (ProGtolVisitAction)loose_annot_cb, NULL, (ProAppData)&c);
+    ProMdlNoteVisit(part, (ProMdlNoteVisitAction)loose_annot_cb, NULL, (ProAppData)&c);
+    free(c.seen);
     return PRO_TK_NO_ERROR;
 }
 

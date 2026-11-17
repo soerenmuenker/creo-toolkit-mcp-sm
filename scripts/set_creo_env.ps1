@@ -3,7 +3,7 @@
 # To override the defaults on one machine, create scripts\set_creo_env.local.ps1 (git-ignored)
 # and set $CreoInstall there.
 
-$CreoInstall = "C:\Program Files\PTC\Creo 13.4.1.0"
+$CreoInstall = "C:\Program Files\PTC\Creo 2027.2.0.0"
 
 $localOverride = Join-Path $PSScriptRoot "set_creo_env.local.ps1"
 if (Test-Path $localOverride) { . $localOverride }

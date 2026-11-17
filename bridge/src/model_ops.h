@@ -203,6 +203,62 @@ typedef void (*mo_surface_cb)(const mo_surface_info *s, void *data);
 /* Visits every surface of the solid (the real B-rep, after all features). */
 ProError mo_visit_surfaces(ProMdl part, mo_surface_cb cb, void *data);
 
+/* One annotation (PMI) of the model: dimension, gtol, note, datum tag, ... */
+#define MO_ANNOT_MAX_REFS 8
+typedef struct {
+    int elem_id;                /* annotation element id */
+    int type;                   /* ProType of the annotation (PRO_DIMENSION, PRO_GTOL, PRO_NOTE, ...) */
+    int id;
+    char name[96];
+    int feat_id;                /* feature owning the annotation element */
+    char feat_name[96];
+    int designate;              /* ProDesignateType; -1 = unknown */
+    /* dimensions */
+    char symbol[32];
+    double value, nominal;
+    int tol_type;               /* ProDimToleranceType; 0 = none read */
+    double tol_upper, tol_lower;
+    /* gtol */
+    int gtol_type;              /* ProGtolType */
+    char gtol_value[64];
+    char datums[3][32];         /* primary, secondary, tertiary */
+    /* note text / symbol name */
+    char text[512];
+    /* strong + weak references (what the annotation controls) */
+    int n_refs;
+    struct { int type; int id; int feat_id; char feat_name[96]; } refs[MO_ANNOT_MAX_REFS];
+} mo_annot_info;
+
+typedef void (*mo_annot_cb)(const mo_annot_info *a, void *data);
+/* Visits every annotation element of the solid (needs the "TOOLKIT for 3D Drawings" license),
+ * then the gtols and notes that are not in an annotation element (elem_id = -1). */
+ProError mo_visit_annotations(ProMdl part, mo_annot_cb cb, void *data);
+
+/* Fills a from one annotation item (dimension, gtol, note, ...), without element data. */
+void mo_annotation_info(ProModelitem *item, mo_annot_info *a);
+
+/* One item of Creo's current selection buffer (what the user picked). */
+typedef struct {
+    int type;                   /* ProType: PRO_SURFACE, PRO_EDGE, PRO_FEATURE, PRO_DIMENSION, ... */
+    int id;
+    char model[80];             /* model that owns the item */
+    int feat_id;                /* owning feature (-1 if none) */
+    char feat_name[32];
+    mo_surface_info srf;        /* PRO_SURFACE */
+    int curve_type;             /* PRO_EDGE: PRO_ENT_LINE, PRO_ENT_ARC, ... */
+    double length;              /* PRO_EDGE */
+    double radius;              /* PRO_EDGE arc */
+    double arc_angle;           /* PRO_EDGE arc, degrees */
+    double center[3];           /* PRO_EDGE arc */
+    mo_dim_info dim;            /* PRO_DIMENSION */
+    int has_annot;              /* annotation item (dimension, gtol, note, ...): details in annot */
+    mo_annot_info annot;
+} mo_sel_info;
+
+typedef void (*mo_sel_cb)(const mo_sel_info *s, void *data);
+/* Visits the active selection buffer. PRO_TK_E_NOT_FOUND = nothing selected. */
+ProError mo_visit_selection(mo_sel_cb cb, void *data);
+
 /* JPEG of the part's window. view: saved view name (e.g. "FRONT") or NULL for the
  * default orientation; size in inches at dpi (100..600). */
 ProError mo_snapshot(ProMdl part, const char *view, const char *path, double w_in, double h_in, int dpi);

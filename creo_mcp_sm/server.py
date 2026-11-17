@@ -337,6 +337,27 @@ def measure_part(part: str | None = None) -> dict[str, Any]:
 
 
 @mcp.tool()
+def get_selection(dims_of_feature: bool = True) -> dict[str, Any]:
+    """What the user has selected in Creo: surfaces (type, radius, diameter of cylinders, area),
+    edges (length, radius/diameter of arcs), features, or annotations (dimension, gtol, note...:
+    tolerance, gtol frame, designation, references under "annotation"), each with its owning feature.
+    dims_of_feature=True also lists the owning feature's dimensions (feature_dims)."""
+    return _bridge(lambda b: b.call("selection.get", dims_of_feature=dims_of_feature))
+
+
+@mcp.tool()
+def list_annotations(part: str | None = None, designated_only: bool = False) -> dict[str, Any]:
+    """PMI of a part (default: the active model): dimensions with tolerances, geometric
+    tolerances (type, value, datums), notes, datum tags... Each has its designation
+    (none / designated / control_characteristic) and the features it references.
+    designated_only=True keeps only designated annotations."""
+    params: dict[str, Any] = {"designated_only": designated_only}
+    if part:
+        params["part"] = part
+    return _bridge(lambda b: b.call("annotation.list", **params))
+
+
+@mcp.tool()
 def close_part(part: str) -> dict[str, Any]:
     """Close the part's window and erase it from the Creo session (unsaved changes are lost)."""
     return _bridge(lambda b: b.call("part.close", part=part))
