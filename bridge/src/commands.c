@@ -12,6 +12,7 @@
 #include "ProMdl.h"
 #include "ProSecdimType.h"
 #include "ProSurfacedata.h"
+#include "ProParameter.h"
 
 #include "commands.h"
 #include "model_ops.h"
@@ -121,7 +122,9 @@ static int parse_dims(const cJSON *s, mo_sketch *sk, mo_dim **dims, cmd_err *e)
         int k = 0, j;
         d->type = -1;
         for (j = 0; DIM_TYPES[j].name; j++) if (strcmp(t, DIM_TYPES[j].name) == 0) d->type = DIM_TYPES[j].type;
-        if (d->type < 0) return fail(e, PRO_TK_BAD_INPUTS, "dim %d: unknown type '%s'", i, t);
+        if (d->type < 0) return fail(e, PRO_TK_BAD_INPUTS, "dim %d: unknown type '%s' (valid: line, line_point, "
+                                     "rad, dia, line_line, pnt_pnt, pnt_pnt_horiz, pnt_pnt_vert, arc_angle, "
+                                     "lines_angle, line_aoc, dia_linear)", i, t);
         if (!cJSON_IsArray(refs) || cJSON_GetArraySize(refs) < 1 || cJSON_GetArraySize(refs) > MO_DIM_MAX_REFS)
             return fail(e, PRO_TK_BAD_INPUTS, "dim %d: 'refs' must list 1..3 references", i);
         cJSON_ArrayForEach(r, refs) {
@@ -133,7 +136,7 @@ static int parse_dims(const cJSON *s, mo_sketch *sk, mo_dim **dims, cmd_err *e)
             else return fail(e, PRO_TK_BAD_INPUTS, "dim %d ref %d: needs 'ent' or 'ref'", i, k);
             d->pt[k] = 0;
             for (j = 0; POINT_TYPES[j].name; j++) if (strcmp(pt, POINT_TYPES[j].name) == 0) d->pt[k] = POINT_TYPES[j].pt;
-            if (!d->pt[k]) return fail(e, PRO_TK_BAD_INPUTS, "dim %d ref %d: unknown pt '%s'", i, k, pt);
+            if (!d->pt[k]) return fail(e, PRO_TK_BAD_INPUTS, "dim %d ref %d: unknown pt '%s' (valid: whole, start, end, center)", i, k, pt);
             k++;
         }
         d->n_refs = k;
@@ -176,6 +179,8 @@ static int parse_sketch(const cJSON *p, mo_sketch *sk, mo_entity **ents, mo_dim 
         else if (strcmp(mode, "rigid") == 0) sk->solve_mode = MO_SOLVE_RIGID;
         else if (strcmp(mode, "rigid_autodim") == 0) sk->solve_mode = MO_SOLVE_RIGID_AUTODIM;
         else return fail(e, PRO_TK_BAD_INPUTS, "unknown solve_mode '%s' (autodim|rigid|rigid_autodim)", mode);
+        if (sk->n_dims > 0 && sk->solve_mode != MO_SOLVE_AUTODIM)
+            return fail(e, PRO_TK_BAD_INPUTS, "sketch 'dims' need solve_mode 'autodim' (rigid sketches get no dimensions)");
     }
     sk->plane = get_str(s, "plane", NULL);
     if (!sk->plane) return fail(e, PRO_TK_BAD_INPUTS, "sketch needs 'plane'");
@@ -253,7 +258,8 @@ static const char *COMMAND_NAMES[] = {
     "datum.offset_plane", "datum.plane_info",
     "feature.extrude", "feature.revolve", "feature.status", "feature.delete",
     "feature.cosmetic_thread", "dimension.list", "dimension.set", "part.relations",
-    "view.fit", "session.config", "feature.dump_tree", "geometry.surfaces", "view.snapshot", NULL };
+    "view.fit", "session.config", "feature.dump_tree", "geometry.surfaces", "view.snapshot",
+    "param.list", "param.set", "param.delete", NULL };
 
 static int cmd_ping(const cJSON *p, cJSON *r, cmd_err *e)
 {
@@ -518,6 +524,177 @@ static int cmd_relations(const cJSON *p, cJSON *r, cmd_err *e)
     return 1;
 }
 
+/* ---- parameters --------------------------------------------------------- */
+
+static const struct { const char *name; int type; } PARAM_TYPES[] = {
+    { "real", PRO_PARAM_DOUBLE }, { "string", PRO_PARAM_STRING }, { "integer", PRO_PARAM_INTEGER },
+    { "bool", PRO_PARAM_BOOLEAN }, { "note", PRO_PARAM_NOTE_ID }, { NULL, 0 } };
+
+static const char *param_type_name(int t)
+{
+    int j;
+    for (j = 0; PARAM_TYPES[j].name; j++) if (PARAM_TYPES[j].type == t) return PARAM_TYPES[j].name;
+    return "unset";
+}
+
+static cJSON *param_value_json(const mo_param_value *v)
+{
+    switch (v->type) {
+    case PRO_PARAM_DOUBLE:  return cJSON_CreateNumber(v->d);
+    case PRO_PARAM_STRING:  return cJSON_CreateString(v->s);
+    case PRO_PARAM_INTEGER:
+    case PRO_PARAM_NOTE_ID: return cJSON_CreateNumber(v->i);
+    case PRO_PARAM_BOOLEAN: return cJSON_CreateBool(v->i);
+    default:                return cJSON_CreateNull();
+    }
+}
+
+/* Creo's limit type as reported (value <op> limit); NULL = unlimited. */
+static const char *limit_op(int t, int is_min)
+{
+    (void)is_min;
+    switch (t) {
+    case PRO_PARAM_LESS_THAN:                return "<";
+    case PRO_PARAM_LESS_THAN_OR_EQUAL:       return "<=";
+    case PRO_PARAM_GREATER_THAN:             return ">";
+    case PRO_PARAM_GREATER_THAN_OR_EQUAL:    return ">=";
+    default:                                 return NULL;
+    }
+}
+
+static cJSON *param_json(const mo_param_info *p)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "name", p->name);
+    cJSON_AddStringToObject(o, "type", param_type_name(p->value.type));
+    cJSON_AddItemToObject(o, "value", param_value_json(&p->value));
+    if (p->unit[0]) cJSON_AddStringToObject(o, "unit", p->unit);
+    if (p->description[0]) cJSON_AddStringToObject(o, "description", p->description);
+    cJSON_AddBoolToObject(o, "designated", p->designated);
+    if (p->n_enum > 0) {
+        cJSON *a = cJSON_AddArrayToObject(o, "allowed_values");
+        int i;
+        for (i = 0; i < p->n_enum; i++) cJSON_AddItemToArray(a, param_value_json(&p->enum_values[i]));
+    }
+    if (p->has_range) {
+        cJSON *rg = cJSON_AddObjectToObject(o, "range");
+        const char *lo = limit_op(p->min_type, 1), *hi = limit_op(p->max_type, 0);
+        if (lo) { cJSON_AddNumberToObject(rg, "min", p->min); cJSON_AddStringToObject(rg, "min_op", lo); }
+        if (hi) { cJSON_AddNumberToObject(rg, "max", p->max); cJSON_AddStringToObject(rg, "max_op", hi); }
+    }
+    return o;
+}
+
+static void param_json_cb(const mo_param_info *p, void *data)
+{
+    cJSON_AddItemToArray((cJSON *)data, param_json(p));
+}
+
+static int cmd_param_list(const cJSON *p, cJSON *r, cmd_err *e)
+{
+    ProMdl part; ProError err;
+    if (!resolve_part(p, &part, e)) return 0;
+    err = mo_visit_params(part, param_json_cb, cJSON_AddArrayToObject(r, "parameters"));
+    if (err != PRO_TK_NO_ERROR) return pro_fail(e, err, "list parameters");
+    return 1;
+}
+
+/* One entry of param.set: {name, value?, type?, unit?, description?, designate?} */
+static int parse_param_spec(const cJSON *it, mo_param_spec *s, int create, char *msg, size_t cap)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(it, "value");
+    const cJSON *dz = cJSON_GetObjectItemCaseSensitive(it, "designate");
+    const char *type = get_str(it, "type", NULL);
+    int t = -1, j;
+
+    memset(s, 0, sizeof *s);
+    s->name = get_str(it, "name", NULL);
+    s->unit = get_str(it, "unit", NULL);
+    s->description = get_str(it, "description", NULL);
+    s->designate = cJSON_IsBool(dz) ? cJSON_IsTrue(dz) : -1;
+    s->create = get_bool(it, "create", create);
+    if (!s->name) { snprintf(msg, cap, "entry needs 'name'"); return 0; }
+    if (type) {
+        for (j = 0; PARAM_TYPES[j].name; j++) if (strcmp(type, PARAM_TYPES[j].name) == 0) t = PARAM_TYPES[j].type;
+        if (t < 0) { snprintf(msg, cap, "unknown type '%s' (real|integer|bool|string|note)", type); return 0; }
+    }
+    if (!v || cJSON_IsNull(v)) {
+        if (type) { snprintf(msg, cap, "'type' given without 'value'"); return 0; }
+        return 1;
+    }
+    s->has_value = 1;
+    if (cJSON_IsBool(v)) {
+        if (t >= 0 && t != PRO_PARAM_BOOLEAN) { snprintf(msg, cap, "value is a bool, type is %s", type); return 0; }
+        s->value.type = PRO_PARAM_BOOLEAN; s->value.i = cJSON_IsTrue(v);
+    } else if (cJSON_IsNumber(v)) {
+        if (t < 0) t = PRO_PARAM_DOUBLE;
+        if (t == PRO_PARAM_DOUBLE) { s->value.type = t; s->value.d = v->valuedouble; }
+        else if (t == PRO_PARAM_INTEGER || t == PRO_PARAM_NOTE_ID) {
+            if (v->valuedouble != (double)(int)v->valuedouble) { snprintf(msg, cap, "%g is not an integer", v->valuedouble); return 0; }
+            s->value.type = t; s->value.i = (int)v->valuedouble;
+        } else if (t == PRO_PARAM_BOOLEAN) { s->value.type = t; s->value.i = v->valuedouble != 0; }
+        else { snprintf(msg, cap, "value is a number, type is %s (quote it for a string)", type); return 0; }
+    } else if (cJSON_IsString(v)) {
+        if (t >= 0 && t != PRO_PARAM_STRING) { snprintf(msg, cap, "value is a string, type is %s", type); return 0; }
+        if (strlen(v->valuestring) >= sizeof s->value.s) { snprintf(msg, cap, "string value too long"); return 0; }
+        s->value.type = PRO_PARAM_STRING;
+        snprintf(s->value.s, sizeof s->value.s, "%s", v->valuestring);
+    } else {
+        snprintf(msg, cap, "value must be a number, string or bool");
+        return 0;
+    }
+    return 1;
+}
+
+/* {part, params: [...], create = true, regenerate = true}. Applies every entry; a failing
+ * entry gets an "error" and does not stop the others. */
+static int cmd_param_set(const cJSON *p, cJSON *r, cmd_err *e)
+{
+    ProMdl part; ProError err;
+    const cJSON *arr = cJSON_GetObjectItemCaseSensitive(p, "params"), *it;
+    cJSON *results;
+    int create = get_bool(p, "create", 1), failed = 0, changed = 0;
+    if (!resolve_part(p, &part, e)) return 0;
+    if (!cJSON_IsArray(arr) || cJSON_GetArraySize(arr) == 0)
+        return fail(e, PRO_TK_BAD_INPUTS, "'params' must be a non-empty array of {name, value, ...}");
+    results = cJSON_AddArrayToObject(r, "results");
+    cJSON_ArrayForEach(it, arr) {
+        mo_param_spec s; mo_param_info info; char msg[256]; int created = 0;
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddItemToArray(results, o);
+        cJSON_AddStringToObject(o, "name", get_str(it, "name", "?"));
+        if (!parse_param_spec(it, &s, create, msg, sizeof msg)) {
+            cJSON_AddStringToObject(o, "error", msg); failed++; continue;
+        }
+        err = mo_param_set(part, &s, &created, &info);
+        if (err != PRO_TK_NO_ERROR) {
+            snprintf(msg, sizeof msg, "%s [%s]", mo_last_error[0] ? mo_last_error : "failed", mo_err_name(err));
+            cJSON_AddStringToObject(o, "error", msg); failed++; continue;
+        }
+        changed++;
+        cJSON_AddBoolToObject(o, "created", created);
+        cJSON_AddItemToObject(o, "parameter", param_json(&info));
+    }
+    cJSON_AddNumberToObject(r, "failed", failed);
+    if (changed && get_bool(p, "regenerate", 1)) {
+        err = mo_regenerate(part);
+        cJSON_AddBoolToObject(r, "regenerated", err == PRO_TK_NO_ERROR);
+        if (err != PRO_TK_NO_ERROR) cJSON_AddStringToObject(r, "regenerate_error", mo_err_name(err));
+    }
+    return 1;
+}
+
+static int cmd_param_delete(const cJSON *p, cJSON *r, cmd_err *e)
+{
+    ProMdl part; ProError err;
+    const char *name = get_str(p, "name", NULL);
+    if (!resolve_part(p, &part, e)) return 0;
+    if (!name) return fail(e, PRO_TK_BAD_INPUTS, "missing 'name'");
+    if ((err = mo_param_delete(part, name)) != PRO_TK_NO_ERROR) return pro_fail(e, err, "delete parameter");
+    cJSON_AddBoolToObject(r, "deleted", 1);
+    return 1;
+}
+
 static int cmd_view_fit(const cJSON *p, cJSON *r, cmd_err *e)
 {
     ProMdl part; ProError err;
@@ -588,6 +765,9 @@ static const struct { const char *name; cmd_fn fn; } COMMANDS[] = {
     { "feature.dump_tree", cmd_dump_tree },
     { "geometry.surfaces", cmd_surfaces },
     { "view.snapshot", cmd_snapshot },
+    { "param.list", cmd_param_list },
+    { "param.set", cmd_param_set },
+    { "param.delete", cmd_param_delete },
 };
 
 /* ------------------------------------------------------------------------ */
