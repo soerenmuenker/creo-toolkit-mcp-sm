@@ -35,6 +35,9 @@
 #include "ProView.h"
 #include "ProThread.h"
 #include "ProWstring.h"
+#include "ProParameter.h"
+#include "ProParamval.h"
+#include "ProMdlUnits.h"
 #include "ProSelbuffer.h"
 #include "ProEdge.h"
 #include "ProSurface.h"
@@ -1450,6 +1453,273 @@ ProError mo_relations(ProMdl part, int set, const char **lines, int n, mo_line_c
         }
         ProArrayFree((ProArray *)&got);
     }
+    return PRO_TK_NO_ERROR;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Model parameters                                                         */
+/* ------------------------------------------------------------------------ */
+
+/* wchar_t (UTF-16 on Windows) -> UTF-8, bounded. */
+static void w2utf8(char *out, size_t cap, const wchar_t *w)
+{
+    size_t n = 0;
+    if (!cap) return;
+    for (; w && *w; w++) {
+        unsigned long c = (unsigned long)*w;
+        char tmp[4];
+        size_t k, len;
+        if (c >= 0xD800 && c <= 0xDBFF && w[1] >= 0xDC00 && w[1] <= 0xDFFF) {
+            c = 0x10000 + ((c - 0xD800) << 10) + ((unsigned long)w[1] - 0xDC00);
+            w++;
+        }
+        if (c < 0x80) { tmp[0] = (char)c; len = 1; }
+        else if (c < 0x800) { tmp[0] = (char)(0xC0 | (c >> 6)); tmp[1] = (char)(0x80 | (c & 0x3F)); len = 2; }
+        else if (c < 0x10000) {
+            tmp[0] = (char)(0xE0 | (c >> 12)); tmp[1] = (char)(0x80 | ((c >> 6) & 0x3F));
+            tmp[2] = (char)(0x80 | (c & 0x3F)); len = 3;
+        } else {
+            tmp[0] = (char)(0xF0 | (c >> 18)); tmp[1] = (char)(0x80 | ((c >> 12) & 0x3F));
+            tmp[2] = (char)(0x80 | ((c >> 6) & 0x3F)); tmp[3] = (char)(0x80 | (c & 0x3F)); len = 4;
+        }
+        if (n + len >= cap) break;
+        for (k = 0; k < len; k++) out[n++] = tmp[k];
+    }
+    out[n] = 0;
+}
+
+/* UTF-8 -> wchar_t (UTF-16), at most cap-1 units. Returns 0 if s did not fit. */
+static int utf8_2w(wchar_t *out, size_t cap, const char *s)
+{
+    size_t n = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        unsigned long c;
+        if (*p < 0x80) c = *p++;
+        else if ((*p & 0xE0) == 0xC0 && p[1]) { c = ((unsigned long)(p[0] & 0x1F) << 6) | (p[1] & 0x3F); p += 2; }
+        else if ((*p & 0xF0) == 0xE0 && p[1] && p[2]) {
+            c = ((unsigned long)(p[0] & 0x0F) << 12) | ((unsigned long)(p[1] & 0x3F) << 6) | (p[2] & 0x3F); p += 3;
+        } else if ((*p & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) {
+            c = ((unsigned long)(p[0] & 0x07) << 18) | ((unsigned long)(p[1] & 0x3F) << 12) |
+                ((unsigned long)(p[2] & 0x3F) << 6) | (p[3] & 0x3F); p += 4;
+        } else { c = '?'; p++; }
+        if (c >= 0x10000) {
+            if (n + 2 >= cap) { out[n] = 0; return 0; }
+            c -= 0x10000;
+            out[n++] = (wchar_t)(0xD800 + (c >> 10));
+            out[n++] = (wchar_t)(0xDC00 + (c & 0x3FF));
+        } else {
+            if (n + 1 >= cap) { out[n] = 0; return 0; }
+            out[n++] = (wchar_t)c;
+        }
+    }
+    out[n] = 0;
+    return 1;
+}
+
+static void pv_from_pro(const ProParamvalue *pv, mo_param_value *out)
+{
+    memset(out, 0, sizeof *out);
+    out->type = (int)pv->type;
+    switch (pv->type) {
+    case PRO_PARAM_DOUBLE:  out->d = pv->value.d_val; break;
+    case PRO_PARAM_STRING:  w2utf8(out->s, sizeof out->s, pv->value.s_val); break;
+    case PRO_PARAM_INTEGER:
+    case PRO_PARAM_NOTE_ID: out->i = pv->value.i_val; break;
+    case PRO_PARAM_BOOLEAN: out->i = pv->value.l_val ? 1 : 0; break;
+    default: break;
+    }
+}
+
+static int pv_to_pro(const mo_param_value *v, ProParamvalue *pv)
+{
+    memset(pv, 0, sizeof *pv);
+    pv->type = (ProParamvalueType)v->type;
+    switch (v->type) {
+    case PRO_PARAM_DOUBLE:  pv->value.d_val = v->d; return 1;
+    case PRO_PARAM_STRING:  return utf8_2w(pv->value.s_val, PRO_LINE_SIZE, v->s);
+    case PRO_PARAM_INTEGER:
+    case PRO_PARAM_NOTE_ID: pv->value.i_val = v->i; return 1;
+    case PRO_PARAM_BOOLEAN: pv->value.l_val = (short)(v->i ? 1 : 0); return 1;
+    default: return 0;
+    }
+}
+
+static double pv_num(const ProParamvalue *pv)
+{
+    if (pv->type == PRO_PARAM_DOUBLE) return pv->value.d_val;
+    if (pv->type == PRO_PARAM_INTEGER) return (double)pv->value.i_val;
+    return 0;
+}
+
+static void param_fill(ProParameter *p, mo_param_info *out)
+{
+    ProParamvalue pv;
+    ProUnititem unit;
+    ProBoolean b = PRO_B_FALSE;
+    ProParamvalue *vals = NULL;
+    ProParamLimit lo, hi;
+    wchar_t *desc = NULL;
+
+    memset(out, 0, sizeof *out);
+    w2utf8(out->name, sizeof out->name, p->id);
+    out->value.type = PRO_PARAM_NOT_SET;
+    if (ProParameterValueWithUnitsGet(p, &pv, NULL) == PRO_TK_NO_ERROR) pv_from_pro(&pv, &out->value);
+    if (ProParameterUnitsGet(p, &unit) == PRO_TK_NO_ERROR) w2utf8(out->unit, sizeof out->unit, unit.name);
+    if (ProParameterDescriptionGet(p, &desc) == PRO_TK_NO_ERROR && desc) {
+        w2utf8(out->description, sizeof out->description, desc);
+        ProWstringFree(desc);
+    }
+    if (ProParameterDesignationVerify(p, &b) == PRO_TK_NO_ERROR) out->designated = b == PRO_B_TRUE;
+
+    b = PRO_B_FALSE;
+    if (ProParameterIsEnumerated(p, &b, &vals) == PRO_TK_NO_ERROR && b == PRO_B_TRUE && vals) {
+        int i, n = 0;
+        ProArraySizeGet((ProArray)vals, &n);
+        for (i = 0; i < n && i < MO_PARAM_MAX_ENUM; i++) pv_from_pro(&vals[i], &out->enum_values[i]);
+        out->n_enum = i;
+    }
+    if (vals) ProArrayFree((ProArray *)&vals);
+
+    b = PRO_B_FALSE;
+    if (ProParameterRangeGet(p, &b, &lo, &hi) == PRO_TK_NO_ERROR && b == PRO_B_TRUE) {
+        out->has_range = 1;
+        out->min_type = (int)lo.type; out->min = pv_num(&lo.value);
+        out->max_type = (int)hi.type; out->max = pv_num(&hi.value);
+    }
+}
+
+typedef struct { mo_param_cb cb; void *data; } param_ctx;
+
+static ProError param_visit_cb(ProParameter *p, ProError status, ProAppData app)
+{
+    param_ctx *c = (param_ctx *)app;
+    mo_param_info info;
+    param_fill(p, &info);
+    c->cb(&info, c->data);
+    return PRO_TK_NO_ERROR;
+}
+
+ProError mo_visit_params(ProMdl part, mo_param_cb cb, void *data)
+{
+    ProModelitem item;
+    param_ctx c;
+    ProError err;
+    mo_last_error[0] = 0;
+    c.cb = cb; c.data = data;
+    if ((err = ProMdlToModelitem(part, &item)) != PRO_TK_NO_ERROR) FAIL(err, "model item of part");
+    err = ProParameterVisit(&item, NULL, param_visit_cb, (ProAppData)&c);
+    if (err != PRO_TK_NO_ERROR && err != PRO_TK_E_NOT_FOUND) FAIL(err, "visit parameters");
+    return PRO_TK_NO_ERROR;
+}
+
+static ProError param_init(ProMdl part, const char *name, ProModelitem *item, ProParameter *p)
+{
+    ProName w;
+    ProError err;
+    if (!name || !*name) FAIL(PRO_TK_BAD_INPUTS, "parameter name missing");
+    if (strlen(name) >= PRO_NAME_SIZE) FAIL(PRO_TK_BAD_INPUTS, "parameter name '%s' longer than %d chars", name, PRO_NAME_SIZE - 1);
+    if ((err = ProMdlToModelitem(part, item)) != PRO_TK_NO_ERROR) FAIL(err, "model item of part");
+    ProStringToWstring(w, (char *)name);
+    return ProParameterInit(item, w, p);
+}
+
+static const char *pv_type_name(int t)
+{
+    switch (t) {
+    case PRO_PARAM_DOUBLE:  return "real";
+    case PRO_PARAM_STRING:  return "string";
+    case PRO_PARAM_INTEGER: return "integer";
+    case PRO_PARAM_BOOLEAN: return "bool";
+    case PRO_PARAM_NOTE_ID: return "note";
+    default:                return "unset";
+    }
+}
+
+ProError mo_param_set(ProMdl part, const mo_param_spec *spec, int *created, mo_param_info *out)
+{
+    ProModelitem item;
+    ProParameter p;
+    ProParamvalue pv, cur;
+    mo_param_value v = spec->value;
+    ProError err;
+
+    mo_last_error[0] = 0;
+    *created = 0;
+    err = param_init(part, spec->name, &item, &p);
+    if (err != PRO_TK_NO_ERROR && err != PRO_TK_E_NOT_FOUND) {
+        if (!mo_last_error[0]) snprintf(mo_last_error, sizeof mo_last_error, "look up parameter '%s'", spec->name);
+        return err;
+    }
+
+    if (err == PRO_TK_E_NOT_FOUND) {
+        ProUnititem unit, *up = NULL;
+        ProName w;
+        if (!spec->create) FAIL(PRO_TK_E_NOT_FOUND, "parameter '%s' does not exist (create not allowed)", spec->name);
+        if (!spec->has_value) FAIL(PRO_TK_BAD_INPUTS, "new parameter '%s' needs a value", spec->name);
+        if (!pv_to_pro(&v, &pv)) FAIL(PRO_TK_BAD_INPUTS, "value of '%s' too long (max %d chars)", spec->name, PRO_LINE_SIZE - 1);
+        if (spec->unit && *spec->unit) {
+            ProPath wu;
+            if (!utf8_2w(wu, PRO_PATH_SIZE, spec->unit) ||
+                (err = ProUnitInitByExpression(part, wu, &unit)) != PRO_TK_NO_ERROR)
+                FAIL(PRO_TK_BAD_INPUTS, "unknown unit '%s' for '%s'", spec->unit, spec->name);
+            up = &unit;
+        }
+        ProStringToWstring(w, (char *)spec->name);
+        if ((err = ProParameterWithUnitsCreate(&item, w, &pv, up, &p)) != PRO_TK_NO_ERROR)
+            FAIL(err, "create parameter '%s' (names: letters, digits, _; must start with a letter)", spec->name);
+        *created = 1;
+    } else if (spec->has_value) {
+        if ((err = ProParameterValueWithUnitsGet(&p, &cur, NULL)) != PRO_TK_NO_ERROR) FAIL(err, "read '%s'", spec->name);
+        /* match numeric types of an existing parameter */
+        if (cur.type == PRO_PARAM_DOUBLE && v.type == PRO_PARAM_INTEGER) { v.type = PRO_PARAM_DOUBLE; v.d = v.i; }
+        else if (cur.type == PRO_PARAM_INTEGER && v.type == PRO_PARAM_DOUBLE) {
+            if (v.d != (double)(int)v.d) FAIL(PRO_TK_BAD_INPUTS, "'%s' is an integer parameter, got %g", spec->name, v.d);
+            v.type = PRO_PARAM_INTEGER; v.i = (int)v.d;
+        }
+        if ((int)cur.type != v.type && cur.type != PRO_PARAM_NOT_SET && cur.type != PRO_PARAM_VOID)
+            FAIL(PRO_TK_INVALID_TYPE, "'%s' has type %s, value is %s (delete and recreate to change the type)",
+                 spec->name, pv_type_name(cur.type), pv_type_name(v.type));
+        if (!pv_to_pro(&v, &pv)) FAIL(PRO_TK_BAD_INPUTS, "value of '%s' too long (max %d chars)", spec->name, PRO_LINE_SIZE - 1);
+        if ((err = ProParameterValueWithUnitsSet(&p, &pv, NULL)) != PRO_TK_NO_ERROR)
+            FAIL(err, "set '%s' (restricted value list / range, or driven by a relation?)", spec->name);
+    }
+
+    if (spec->description) {
+        wchar_t wd[512];
+        utf8_2w(wd, 512, spec->description);
+        if ((err = ProParameterDescriptionSet(&p, wd)) != PRO_TK_NO_ERROR) FAIL(err, "set description of '%s'", spec->name);
+    }
+    if (spec->designate == 1) {
+        err = ProParameterDesignationAdd(&p);
+        if (err != PRO_TK_NO_ERROR && err != PRO_TK_E_FOUND) FAIL(err, "designate '%s'", spec->name);
+    } else if (spec->designate == 0) {
+        ProBoolean d = PRO_B_FALSE;
+        if (ProParameterDesignationVerify(&p, &d) == PRO_TK_NO_ERROR && d == PRO_B_TRUE &&
+            (err = ProParameterDesignationRemove(&p)) != PRO_TK_NO_ERROR) FAIL(err, "undesignate '%s'", spec->name);
+    }
+    param_fill(&p, out);
+    return PRO_TK_NO_ERROR;
+}
+
+ProError mo_param_delete(ProMdl part, const char *name)
+{
+    ProModelitem item;
+    ProParameter p;
+    ProError err;
+    mo_last_error[0] = 0;
+    err = param_init(part, name, &item, &p);
+    if (err == PRO_TK_E_NOT_FOUND) FAIL(err, "parameter '%s' not found", name);
+    if (err != PRO_TK_NO_ERROR) { if (!mo_last_error[0]) snprintf(mo_last_error, sizeof mo_last_error, "look up '%s'", name); return err; }
+    if ((err = ProParameterDelete(&p)) != PRO_TK_NO_ERROR) FAIL(err, "delete '%s' (used in a relation, or a required parameter?)", name);
+    return PRO_TK_NO_ERROR;
+}
+
+ProError mo_regenerate(ProMdl part)
+{
+    ProError err;
+    mo_last_error[0] = 0;
+    if ((err = ProSolidRegenerate((ProSolid)part, PRO_REGEN_NO_FLAGS)) != PRO_TK_NO_ERROR) FAIL(err, "regenerate");
     return PRO_TK_NO_ERROR;
 }
 

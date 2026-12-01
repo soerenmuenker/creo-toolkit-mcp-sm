@@ -78,7 +78,12 @@ By default every sketch carries named design-intent dimensions: step diameters a
 | `edit_model_plan` | Change feature fields and record ambiguity decisions; validates before saving |
 | `snapshot_view` | JPEG of the part (default or saved view), datum planes hidden, so the AI can look at it |
 | `list_features`, `measure_part`, `close_part` | Inspect and clean up |
-| `bridge_command` | Any raw bridge command (advanced) |
+| `explore_part` | Features, dimensions (symbol, kind, feature), relations, parameters, volume and bbox in one call |
+| `list_parameters` | Model parameters with type, value, unit, description, Windchill designation, allowed values/range |
+| `set_parameters` | Create/change several parameters, regenerate once; `designate` publishes to Windchill; `drives=[dims]` adds `<dim> = <PARAM>` relations (new driver takes the dimension's value) |
+| `delete_parameter`, `edit_relations` | Remove a parameter (names the relations still using it); read / replace / append relations with restore on error |
+| `bridge_command` | Any raw bridge command (advanced); sketch `dims` may carry a `name` (renamed after creation), dims default the sketch to autodim |
+| `bridge_command_help` | Formats of raw commands, esp. sketch entities and dimension types for hand-built features |
 | `get_model_plan_schema` | JSON Schema of the Model Plan (also resource `creo://schemas/model-plan`) |
 
 The server writes files only inside the project root (`CREO_MCP_SM_ROOT`, default: the current directory).

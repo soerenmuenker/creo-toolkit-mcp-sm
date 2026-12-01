@@ -96,6 +96,65 @@ def test_edit_model_plan(root):
     assert res.is_error and "no feature" in res.content[0].text
 
 
+def test_parameter_tools_listed():
+    async def go():
+        async with Client(mcp) as c:
+            return {t.name for t in (await c.list_tools()).tools}
+    assert {"list_parameters", "set_parameters", "delete_parameter", "edit_relations",
+            "explore_part"} <= asyncio.run(go())
+
+
+def test_set_parameters_validates_before_bridge(root):
+    res = call("set_parameters", {"parameters": [{"name": "1BAD", "value": 1}]})
+    assert res.is_error and "invalid parameter names" in res.content[0].text
+    res = call("set_parameters", {"parameters": [{"name": "A", "value": 1}, {"name": "a", "value": 2}]})
+    assert res.is_error and "listed twice" in res.content[0].text
+    res = call("set_parameters", {"parameters": [{"name": "MAT", "value": "steel", "drives": ["d1"]}]})
+    assert res.is_error and "numeric" in res.content[0].text
+    res = call("set_parameters", {"parameters": [{"name": "L1", "drives": ["d1"]},
+                                                 {"name": "L2", "drives": ["D1"]}]})
+    assert res.is_error and "more than one parameter" in res.content[0].text
+
+
+def test_bind_relations():
+    from creo_mcp_sm.server import _bind_relations, _relation_lhs
+    assert _relation_lhs("d12 = LENGTH") == "D12"
+    assert _relation_lhs("IF d1 == 2") is None
+    cur = ["d5 = d3", "/* comment */", "D7=2*d1"]
+    new, replaced = _bind_relations(cur, [("d5", "WIDTH"), ("d7", "DIA")])
+    assert new == ["/* comment */", "d5 = WIDTH", "d7 = DIA"]
+    assert replaced == ["d5 = d3", "D7=2*d1"]
+
+
+def test_sketch_dim_values():
+    from creo_mcp_sm.server import _dim_value
+    ents = [{"type": "centerline", "p1": [0, 0, 0], "p2": [40, 0, 0]},
+            {"type": "line", "p1": [0, 8, 0], "p2": [0, 15, 0]},
+            {"type": "line", "p1": [0, 15, 0], "p2": [39, 15, 0]},
+            {"type": "line", "p1": [39, 15, 0], "p2": [40, 14, 0]},
+            {"type": "line", "p1": [40, 14, 0], "p2": [40, 8, 0]},
+            {"type": "circle", "center": [5, 5, 0], "radius": 2},
+            {"type": "arc", "start": [3, 0, 0], "mid": [0, 3, 0], "end": [-3, 0, 0]}]
+    ll = lambda a, b, **k: {"type": "line_line", "refs": [{"ent": a}, {"ent": b}], **k}
+    assert _dim_value(ll(2, 0, diameter=True), ents) == 30
+    assert _dim_value(ll(4, 1), ents) == 40
+    assert _dim_value(ll(3, 0), ents) is None                     # not parallel
+    assert _dim_value({"type": "dia", "refs": [{"ent": 5}]}, ents) == 4
+    assert abs(_dim_value({"type": "rad", "refs": [{"ent": 6}]}, ents) - 3) < 1e-9
+    assert _dim_value({"type": "pnt_pnt", "refs": [{"ent": 3, "pt": "start"}, {"ent": 3, "pt": "end"}]},
+                      ents) == 2 ** 0.5
+    assert _dim_value({"type": "pnt_pnt_horiz", "refs": [{"ent": 3}], "value": 1}, ents) == 1
+    assert _dim_value({"type": "line_line", "refs": [{"ref": 0}, {"ent": 1}]}, ents) is None
+
+
+def test_bridge_command_help_and_dim_names(root):
+    out = call("bridge_command_help", {"cmd": "feature.revolve"})
+    assert not out.is_error and "line_line" in out.content[0].text and "autodim" in out.content[0].text
+    res = call("bridge_command", {"cmd": "feature.revolve", "params": {"sketch": {
+        "plane": "FRONT", "entities": [], "dims": [{"type": "rad", "refs": [{"ent": 0}], "name": "bad name"}]}}})
+    assert res.is_error and "dimension name" in res.content[0].text
+
+
 def test_rebuild_prompt():
     async def go():
         async with Client(mcp) as c:

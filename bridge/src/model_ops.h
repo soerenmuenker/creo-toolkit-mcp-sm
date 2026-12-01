@@ -184,6 +184,55 @@ ProError mo_dim_set(ProMdl part, const char *symbol, const double *value,
 typedef void (*mo_line_cb)(const char *line, void *data);
 ProError mo_relations(ProMdl part, int set, const char **lines, int n, mo_line_cb cb, void *data);
 
+/* ---- model parameters ----------------------------------------------- */
+
+/* Parameter value; type is a ProParamvalueType (PRO_PARAM_DOUBLE, _STRING,
+ * _INTEGER, _BOOLEAN, _NOTE_ID). Strings are UTF-8, Creo limits them to 79 chars. */
+typedef struct {
+    int type;
+    double d;
+    int i;                      /* integer, boolean (0/1), note id */
+    char s[256];
+} mo_param_value;
+
+#define MO_PARAM_MAX_ENUM 32
+typedef struct {
+    char name[48];
+    mo_param_value value;
+    char unit[48];              /* "" = unitless */
+    char description[512];      /* UTF-8, "" = none */
+    int designated;             /* visible to Windchill (PDM attribute) */
+    int n_enum;                 /* > 0: value restricted to enum_values */
+    mo_param_value enum_values[MO_PARAM_MAX_ENUM];
+    int has_range;
+    int min_type, max_type;     /* ProParamLimitType (-1 = unlimited) */
+    double min, max;
+} mo_param_info;
+
+typedef struct {
+    const char *name;
+    mo_param_value value;
+    int has_value;
+    const char *unit;           /* only used when creating; NULL = unitless */
+    const char *description;    /* NULL = unchanged */
+    int designate;              /* -1 unchanged, 0 remove, 1 add */
+    int create;                 /* create the parameter when missing */
+} mo_param_spec;
+
+typedef void (*mo_param_cb)(const mo_param_info *p, void *data);
+/* Visits the part's model-level parameters (not feature parameters, not mass properties). */
+ProError mo_visit_params(ProMdl part, mo_param_cb cb, void *data);
+
+/* Creates or changes one parameter (no regenerate). Numbers are converted between
+ * real and integer to match an existing parameter; other type changes fail.
+ * created = 1 when the parameter was new. */
+ProError mo_param_set(ProMdl part, const mo_param_spec *spec, int *created, mo_param_info *out);
+
+ProError mo_param_delete(ProMdl part, const char *name);
+
+/* Regenerates the part (after parameter changes that drive relations). */
+ProError mo_regenerate(ProMdl part);
+
 /* ---- geometry queries ----------------------------------------------- */
 
 typedef struct {
