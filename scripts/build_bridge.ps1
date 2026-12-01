@@ -46,4 +46,10 @@ if ($LASTEXITCODE -ne 0) { throw "CMake configure failed." }
 cmake --build $buildDir
 if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 
+# 4. Unlock the DLL, otherwise Creo refuses to start it ("application not unlocked")
+$unlock = Join-Path $CreoInstall "Parametric\bin\protk_unlock.bat"
+if (-not (Test-Path $unlock)) { throw "protk_unlock.bat not found: $unlock" }
+& $unlock $dll
+if ($LASTEXITCODE -ne 0) { throw "protk_unlock failed for $dll" }
+
 Write-Host "Build OK -> $buildDir"
